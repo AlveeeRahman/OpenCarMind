@@ -35,11 +35,6 @@ OpenCarMind EdgeOS is the firmware for the ESP-Mosaico. It runs on FreeRTOS's pr
 ```{include} ../_gen/readme-on-board.md
 ```
 
-## What it costs
-
-```{include} ../_gen/readme-costs.md
-```
-
 ## Prepared but off: A/B rollback and the battery as a UPS
 
 ```{include} ../_gen/readme-prepared-off.md
