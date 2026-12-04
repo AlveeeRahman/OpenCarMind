@@ -565,7 +565,16 @@ static void test_picker(void)
     /* econ_fuel_lph is the picker with the R.E.V sources off */
     CHECK(fabsf(econ_fuel_lph(false, 0, true, 4.44f, false, 0, 0, true, 3.0f, &src) - 1.4595f) < 0.001f && src == FUEL_MAF);
     CHECK(econ_fuel_lph(false, 0, false, 0, false, 0, 0, true, 1.3f, &src) == 1.3f && src == FUEL_MODEL);
-    CHECK(fabsf(econ_maf_lph(14.5f, true, 3.0f, 4) - 3600.0f / 832.0f / 3.0f) < 0.001f);
+    CHECK(econ_maf_lph(14.5f, true, 1.5f, 4) < 0);
+    econ_in_t d = {.fuel_type = 4, .model_ok = true, .model_lph = 3.0f,
+                   .learned_ok = true, .learned_lph = 2.5f,
+                   .phys_ok = true, .phys_maf_gps = 4.44f};
+    for (int preference = FUEL_MODEL; preference <= FUEL_LEARNED; preference++) {
+        d.prefer = (fuel_src_t)preference;
+        CHECK(econ_fuel_pick(&d, &src) < 0 && src == FUEL_NONE);
+    }
+    d.rate_ok = true; d.rate_lph = 0;
+    CHECK(econ_fuel_pick(&d, &src) == 0 && src == FUEL_PID);
 }
 
 /* ---------------------------------------------------------------- torque from physics (expected values: a float C

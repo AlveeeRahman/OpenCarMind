@@ -50,11 +50,20 @@ bool econ_src_is_estimate(fuel_src_t s) { return s == FUEL_MODEL || s == FUEL_PH
 static bool maf_valid(bool ok, float g) { return ok && g >= 0 && g < 655.0f; }   /* 0xFFFF (655.35 g/s) is a sensor fault, not air */
 static bool est_valid(bool ok, float lph) { return ok && lph >= 0 && lph < 100; }
 
+bool econ_is_diesel(int fuel_type)
+{
+    return fuel_type == 4 || fuel_type == 19 || fuel_type == 23; /* Mode 01 PID 51 */
+}
+
 float econ_fuel_pick(const econ_in_t *in, fuel_src_t *src)
 {
     fuel_src_t dummy;
     if (!src) src = &dummy;
     if (in->rate_ok && in->rate_lph >= 0 && in->rate_lph < 3213) { *src = FUEL_PID; return in->rate_lph; }
+    /* PID 44 is commanded lambda, not measured mixture. Neither the
+       stoichiometric formula nor the shipped gasoline models is validated
+       for diesel. Keep the direct rate above; otherwise report missing. */
+    if (econ_is_diesel(in->fuel_type)) { *src = FUEL_NONE; return -1; }
     if (maf_valid(in->maf_ok, in->maf_gps)) { *src = FUEL_MAF; return econ_maf_lph(in->maf_gps, in->lambda_ok, in->lambda, in->fuel_type); }
     float phys = maf_valid(in->phys_ok, in->phys_maf_gps) ? econ_maf_lph(in->phys_maf_gps, in->lambda_ok, in->lambda, in->fuel_type) : -1;
     bool phys_ok = est_valid(phys >= 0, phys);
@@ -79,13 +88,13 @@ float econ_fuel_lph(bool rate_ok, float rate_lph, bool maf_ok, float maf_gps, bo
 
 float econ_maf_lph(float maf_gps, bool lambda_ok, float lambda, int fuel_type)
 {
-    bool diesel = fuel_type == 4 || fuel_type == 19 || fuel_type == 23;     /* PID 0x51: diesel, hybrid diesel, bifuel diesel */
-    float afr = diesel ? 14.5f : 14.7f;                                      /* stoichiometric air-fuel ratio by mass */
-    float density = diesel ? 832.0f : 745.0f;                                /* g/L */
+    if (econ_is_diesel(fuel_type)) return -1;
+    float afr = 14.7f;
+    float density = 745.0f;
     float lam = 1.0f;
     if (lambda_ok) {
         if (lambda <= 0.05f) return 0;                                       /* commanded 0: decel fuel cut */
-        if (lambda >= 0.5f && lambda <= (diesel ? 8.0f : 2.0f)) lam = lambda;   /* diesels run lean: 3 to 6 at light load */
+        if (lambda >= 0.5f && lambda <= 2.0f) lam = lambda;
     }
     return maf_gps / (afr * lam) * 3600.0f / density;
 }

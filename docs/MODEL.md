@@ -24,7 +24,7 @@ Three estimates:
 | flywheel torque | N m | `est_flywheel_torque_nm` |
 | fuel rate | L/h | `est_fuel_rate_lph` |
 
-The firmware uses the fuel estimate only when the car reports neither a fuel-rate PID nor MAF. It is then shown in amber.
+The firmware uses the fuel estimate only when the car reports neither a fuel-rate PID nor MAF. It is then shown in amber. If PID 51 identifies a diesel, only its reported fuel rate is used for fuel economy; otherwise the fuel rate is missing. The shipped models were not trained on diesel data, and PID 44 is commanded, not measured, mixture. Known diesel rows do not teach the existing fuel head or airflow learner. Unknown fuel type retains the previous behaviour.
 
 ## Where the answers appear
 
