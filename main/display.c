@@ -20,6 +20,7 @@
 #include "lvgl.h"
 #include "board.h"
 #include "display.h"
+#include "obd_gate.h"
 #include "status.h"
 #include "sdlog.h"
 #include "power_state.h"
@@ -780,12 +781,27 @@ static void refresh_sched(const sched_system_t *sys)
     }
 }
 
+/* Screen cadence: the class label and its bars change at most every 5 s and the estimates every 2 s. The
+   model still runs every second on the last 5 s and every run is logged to .ml.csv; only what the screen shows is held.
+   The first answer of a drive shows at once. */
+#define UI_CLASS_MS 5000
+#define UI_EST_MS   2000
+
 static void refresh_ml(const sched_system_t *sys)
 {
-    ml_stats_t m;
-    ml_get_stats(&m);
-    float p[ML_N_CLASSES];
-    int np = ml_get_last_probs(p, ML_N_CLASSES);
+    ml_stats_t live;
+    ml_get_stats(&live);
+    static ml_stats_t m;
+    static float p[ML_N_CLASSES];
+    static int np;
+    static int64_t shown_at;
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    bool shown_have = m.ready && m.last_class >= 0 && np == ML_N_CLASSES;
+    if (!shown_have || !live.ready || live.windows < m.windows || now_ms - shown_at >= UI_CLASS_MS) {
+        m = live;
+        np = ml_get_last_probs(p, ML_N_CLASSES);
+        shown_at = now_ms;
+    }
     bool have = m.ready && m.last_class >= 0 && m.last_class < ML_N_CLASSES && np == ML_N_CLASSES;
 
     if (!m.ready) {
@@ -806,12 +822,12 @@ static void refresh_ml(const sched_system_t *sys)
     else lv_label_set_text(s4_ml_prob, "");
 
     /* one check per second (sliding window); skipped = dropped because the previous check was still queued, or failed */
-    uint32_t skipped = m.dropped + m.failed;
-    if (skipped) lv_label_set_text_fmt(s4_ml_counts, "%lu checks, %lu skipped", (unsigned long)m.windows, (unsigned long)skipped);
-    else if (m.windows) {
+    uint32_t skipped = live.dropped + live.failed;
+    if (skipped) lv_label_set_text_fmt(s4_ml_counts, "%lu checks, %lu skipped", (unsigned long)live.windows, (unsigned long)skipped);
+    else if (live.windows) {
         char ms[12];
-        fmt_ms(ms, sizeof ms, m.last_us);
-        lv_label_set_text_fmt(s4_ml_counts, "%lu checks, %s ms", (unsigned long)m.windows, ms);
+        fmt_ms(ms, sizeof ms, live.last_us);
+        lv_label_set_text_fmt(s4_ml_counts, "%lu checks, %s ms", (unsigned long)live.windows, ms);
     } else lv_label_set_text(s4_ml_counts, "No checks yet");
     lv_obj_set_style_text_color(s4_ml_counts, lv_color_hex(skipped ? C_WARN : C_MUTED), 0);
 
@@ -828,9 +844,20 @@ static void refresh_est(const app_status_t *st)
     double gal = un == UNITS_US ? 3.785411784 : un == UNITS_UK ? 4.54609 : 1.0;
     const char *unit[3] = {"bar", "Nm", un == UNITS_METRIC ? "L/h" : "gal/h"};
     static const char *fmt[3] = {"%.1f %s", "%.0f %s", "%.1f %s"};
-    ml_stats_t m;
-    ml_get_stats(&m);
-    int64_t age_ms = esp_timer_get_time() / 1000 - m.last_at_ms;
+    ml_stats_t live;
+    ml_get_stats(&live);
+    static ml_stats_t m;                                /* what the estimate rows show, refreshed every UI_EST_MS */
+    static float tq_shown = NAN;
+    static uint8_t tq_src_shown;
+    static int64_t shown_at;
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (!(m.ready && m.windows > 0) || !live.ready || live.windows < m.windows || now_ms - shown_at >= UI_EST_MS) {
+        m = live;
+        tq_shown = st->obd.torque_nm;
+        tq_src_shown = st->obd.torque_src;
+        shown_at = now_ms;
+    }
+    int64_t age_ms = now_ms - live.last_at_ms;
     bool have = m.ready && m.windows > 0;
     bool fresh = have && age_ms < 3000;                 /* the model runs every second; older means paused or no data */
     for (int i = 0; i < 3; i++) {
@@ -845,11 +872,11 @@ static void refresh_est(const app_status_t *st)
         /* R.E.V: torque from physics (rev_torque.h), not the network's head, which was trained on one engine. Amber: an
            estimate; "idle" at a standstill, where the physics reads high (torque-converter drag is not in it) */
         if (i == 1 && m.model == ML_MODEL_REV) {
-            float tq = st->obd.torque_nm;
+            float tq = tq_shown;
             if (!isfinite(tq)) snprintf(buf, sizeof buf, "--");
             else if (have && m.last_class == 0) snprintf(buf, sizeof buf, "idle");
             else snprintf(buf, sizeof buf, "%.0f Nm", (double)tq);
-            if (isfinite(tq) && fresh && st->obd.torque_src != REV_TQ_PID) col = C_AMBER;
+            if (isfinite(tq) && fresh && tq_src_shown != REV_TQ_PID) col = C_AMBER;
         }
         lv_label_set_text(s4_est_val[i], buf);
         lv_obj_set_style_text_color(s4_est_val[i], lv_color_hex(col), 0);
@@ -1155,11 +1182,11 @@ static void refresh_cb(lv_timer_t *t)
         double d_l = o->trip_fuel_l, d_km = o->trip_km;
         if (d_l >= 0.02 && d_km >= 0.5) {
             if (un == UNITS_METRIC) snprintf(fuel_drive, sizeof fuel_drive, "Drive %.2f L  %.1f L/100km", d_l, 100.0 * d_l / d_km);
-            else snprintf(fuel_drive, sizeof fuel_drive, "Drive %.2f gal  %.1f mpg", d_l / gal, (double)econ_to_unit((float)(d_km / d_l), un));
+            else snprintf(fuel_drive, sizeof fuel_drive, "Drive %.2f %s  %.1f mpg", d_l / gal, un == UNITS_UK ? "UK gal" : "gal", (double)econ_to_unit((float)(d_km / d_l), un));
         } else snprintf(fuel_drive, sizeof fuel_drive, "Drive %.2f %s", d_l / gal, vol);
         if (rs.life_l >= 0.02 && rs.life_km >= 0.5) {
             if (un == UNITS_METRIC) snprintf(fuel_life, sizeof fuel_life, "Total %.1f L  %.1f L/100km x%.2f", rs.life_l, 100.0 * rs.life_l / rs.life_km, (double)rs.cal);
-            else snprintf(fuel_life, sizeof fuel_life, "Total %.1f gal  %.1f mpg x%.2f", rs.life_l / gal, (double)econ_to_unit((float)(rs.life_km / rs.life_l), un), (double)rs.cal);
+            else snprintf(fuel_life, sizeof fuel_life, "Total %.1f %s  %.1f mpg x%.2f", rs.life_l / gal, un == UNITS_UK ? "UK gal" : "gal", (double)econ_to_unit((float)(rs.life_km / rs.life_l), un), (double)rs.cal);
         } else snprintf(fuel_life, sizeof fuel_life, "Total %.1f %s  x%.2f", rs.life_l / gal, vol, (double)rs.cal);
         /* tank learner (rev_tank.h): litres left and range once the tank size is known, else how far it has got */
         if (rs.tank.ready && rs.tank.left_raw_l >= 0) {
@@ -1168,11 +1195,14 @@ static void refresh_cb(lv_timer_t *t)
                                   un == UNITS_METRIC ? "km" : "mi");
             else snprintf(tank, sizeof tank, "Tank %.1f %s left", left, vol);
         } else snprintf(tank, sizeof tank, "Tank: learning %.1f of %.0f %s", rs.tank.band_l * rs.cal / gal, REV_TANK_READY_L / gal, vol);
+        char year[8] = "-";                                  /* the model year only: the VIN stays off the screen */
+        int my = o->vin[0] ? vin_model_year(o->vin) : 0;
+        if (my) snprintf(year, sizeof year, "%d", my);
         lv_label_set_text_fmt(lbl_info,
-            "Adapter: %s\n" DISPLAY_ADAPTER_FMT "  rssi %d\n\nVIN: %s\nProto: %s\n\nMIL %s, %u DTC\nstored: %s\npending: %s\n"
+            "Adapter: %s\n" DISPLAY_ADAPTER_FMT "  rssi %d\n\nModel year: %s\nProto: %s\n\nMIL %s, %u DTC\nstored: %s\npending: %s\n"
             "Wi-Fi: %s %s\nClock: %s\nSD: %s\n\nSession s%06lu  %lu rows  up %lu min\nIntake %d\xC2\xB0  Oil %d\xC2\xB0  Amb %d\xC2\xB0\nThr %d%%  MAF %.1f g/s\n%s\n%s\n%s\n" CARMIND_SCREEN_NAME " " CARMIND_VERSION "\nBOOT: tap = page, 2 s = off, 8 s = forget",
             st.adapter_name[0] ? st.adapter_name : "-", DISPLAY_ADAPTER_ARGS(st), st.adapter_rssi,
-            o->vin[0] ? o->vin : "-", o->protocol[0] ? o->protocol : "-",
+            year, o->protocol[0] ? o->protocol : "-",
             o->mil_on ? "ON" : "off", o->dtc_count, o->dtcs[0] ? o->dtcs : "none", o->pending_dtcs[0] ? o->pending_dtcs : "none",
             wifi_txt[st.wifi], (st.wifi == WIFI_ST_CONNECTING || st.wifi == WIFI_ST_CONNECTED) ? st.wifi_ssid : "", st.time_synced ? "synced" : "not synced",
             st.sd_mounted ? "ok" : (st.sd_error[0] ? st.sd_error : "not mounted"),

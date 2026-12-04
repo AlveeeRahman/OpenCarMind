@@ -35,6 +35,7 @@
 #include "board.h"
 #include "display.h"
 #include "mosaico_ui.h"
+#include "units.h"
 #include "mosaico_board.h"
 #include "mosaico_clock.h"
 #include "sched_mon.h"
@@ -500,6 +501,12 @@ void ui_mark_jobs(uint32_t *runs, uint32_t *misses, uint32_t *max_us, uint32_t *
 
 const char *ui_econ(float kpl, char *buf, size_t n)
 {
+    units_t un = units_current();                        /* US or UK from the Wi-Fi region or config.json (units.h) */
+    if (un != UNITS_METRIC) {
+        if (kpl < 0.05f) snprintf(buf, n, "--");
+        else snprintf(buf, n, "%.1f", (double)econ_to_unit(kpl, un));   /* US gallon 3.785411784 L, UK gallon 4.54609 L */
+        return units_econ_label(un);
+    }
     ui_settings_t set;
     ui_settings_get(&set);
     if (kpl < 0.05f) snprintf(buf, n, "--");

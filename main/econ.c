@@ -37,7 +37,7 @@ int units_parse(const char *s)
 }
 
 const char *units_name(units_t u) { return u == UNITS_US ? "us" : u == UNITS_UK ? "uk" : "metric"; }
-const char *units_econ_label(units_t u) { return u == UNITS_METRIC ? "km/L" : "mpg"; }
+const char *units_econ_label(units_t u) { return u == UNITS_METRIC ? "km/L" : u == UNITS_UK ? "MPG (UK)" : "mpg"; }
 const char *units_dist_label(units_t u) { return u == UNITS_METRIC ? "km" : "mi"; }
 
 const char *fuel_src_name(fuel_src_t s)

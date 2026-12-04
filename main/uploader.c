@@ -5,7 +5,7 @@
 #include <dirent.h>
 #include <sys/stat.h>
 #include "esp_log.h"
-#include "esp_mac.h"
+#include "esp_random.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "nvs.h"
@@ -84,13 +84,29 @@ void uploader_unpair(void)
 }
 
 const char *uploader_token(void) { return s_ok ? s_token : ""; }
-const char *uploader_board_id(void) { return s_board; }
+/* Privacy: a random id made once and kept in NVS, so the desktop app and the session files can tell boards apart without
+   the chip's MAC address. */
+const char *uploader_board_id(void)
+{
+    if (s_board[0]) return s_board;
+    uint8_t b[6] = {0};
+    size_t n = sizeof b;
+    nvs_handle_t h;
+    if (nvs_open("obdlog", NVS_READWRITE, &h) == ESP_OK) {
+        if (nvs_get_blob(h, "anon_id", b, &n) != ESP_OK || n != sizeof b) {
+            esp_fill_random(b, sizeof b);
+            nvs_set_blob(h, "anon_id", b, sizeof b);
+            nvs_commit(h);
+        }
+        nvs_close(h);
+    } else esp_fill_random(b, sizeof b);              /* no NVS: still no MAC, a new id this boot */
+    snprintf(s_board, sizeof s_board, "%02x%02x%02x%02x%02x%02x", b[0], b[1], b[2], b[3], b[4], b[5]);
+    return s_board;
+}
 
 void uploader_init(void)
 {
-    uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    snprintf(s_board, sizeof s_board, "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    uploader_board_id();
     load_nvs();
     if (s_ok) ESP_LOGI(TAG, "uploads go to the desktop app at %s:%u", s_host, s_port);
 }
@@ -190,7 +206,7 @@ static bool pass_inner(void)
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) { free(chunk); return false; }
     esp_http_client_set_header(c, "Authorization", auth);
-    esp_http_client_set_header(c, "X-OCM-Board", s_board);
+    esp_http_client_set_header(c, "X-OCM-Board", uploader_board_id());
     esp_http_client_set_header(c, "X-OCM-Firmware", CARMIND_VERSION);
 
     bool reached = false;

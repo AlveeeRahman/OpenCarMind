@@ -58,6 +58,14 @@ menu "OBD Logger Configuration"
         config OBD_POLL_INTERVAL_MS
             int "Delay between PID polling cycles (ms)"
             default 200
+        config OBD_MULTI_PID
+            bool "Read the fast PIDs up to six per request on CAN cars (SAE J1979 multi-PID)"
+            default y
+            help
+                One mode-01 request carries up to six PIDs and the engine answers them in one reply, so a cycle needs a
+                few adapter round trips instead of one per PID. Each PID's reply length is learnt from a single-PID read
+                at the start of the drive; a reply that does not split into those lengths falls back to one PID per
+                request, and three such replies turn batching off for the rest of the drive. CAN (ISO 15765-4) only.
         config OBD_SLOW_GROUP_EVERY
             int "Poll slow-changing PIDs every N cycles"
             default 5

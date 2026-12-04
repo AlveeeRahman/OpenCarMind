@@ -703,7 +703,7 @@
     "fields": {
       "schema_version": "integer",
       "session_id": "integer",
-      "device_mac": "string",
+      "board": "string: a random 12-hex id made once per board and kept in its NVS (2.6.0; before 2.6.0 device_mac, the chip's MAC address)",
       "firmware": "string (OpenCarMind x.y.z)",
       "units": "metric, us or uk: how the board showed distance, speed and economy for this drive",
       "adapter": {
@@ -713,7 +713,7 @@
         "batch_mode": "!? reply or empty"
       },
       "vehicle": {
-        "vin": "0902",
+        "model_year": "integer from VIN character 10 (0 unknown; 2.6.0, before it the full VIN as vin). The VIN itself is never written",
         "protocol": "ATDPN",
         "supported_pids": {
           "0100": "hex bitmap",

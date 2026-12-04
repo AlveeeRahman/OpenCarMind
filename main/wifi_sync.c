@@ -28,6 +28,7 @@
 #include "esp_timer.h"
 #include "esp_random.h"
 #include "wifi_sync.h"
+#include "sched_mon.h"
 #include "sdlog.h"
 #include "esp_heap_caps.h"
 #include "status.h"
@@ -241,6 +242,7 @@ static bool sync_once(void)
     wifi_cred_t *net = pick_network(&rssi);
     if (!net) return false;
     if (driving()) return false;
+    if (sched_mem_level() != MEM_OK) return false;     /* shed under RAM pressure (sched_mon.h): try again next round */
 
     ESP_LOGI(TAG, "connecting to a known network (rssi %d)", rssi);
     STATUS_LOCK();

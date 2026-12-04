@@ -62,6 +62,6 @@ void units_detect(const char *country, const char *tz)
     store("lock", s_locked);
     publish();
     bool by_country = why[0] == 'W';
-    sys_event(EV_INFO, "Units: %s (from %s%s%s)", u == UNITS_METRIC ? "km, km/L" : "miles, mpg",
+    sys_event(EV_INFO, "Units: %s (from %s%s%s)", u == UNITS_METRIC ? "km, km/L" : u == UNITS_UK ? "miles, MPG (UK)" : "miles, US mpg",
               why, by_country ? " " : "", by_country ? country : "");
 }

@@ -90,5 +90,20 @@ void        sched_mark_intentional_reset(void);
 }
 #endif
 
+/* Internal-RAM governor: the monitor re-reads the free internal heap and its largest block every tick and keeps a
+   pressure level (mem_level.h), with an event on each change. Optional work asks before it starts: sched_mem_admit() is
+   true when need_bytes fits and leaves the low threshold free; the first refusal per pressure episode is an event.
+   Shed while not ok: the connection search and Wi-Fi sync. The OBD poll, the model and the logger are never shed. */
+#include <stddef.h>
+#include "mem_level.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+mem_level_t sched_mem_level(void);
+bool        sched_mem_admit(sched_job_t job, size_t need_bytes);
+#ifdef __cplusplus
+}
+#endif
+
 /* mossREV 2.0.0: the OS layer's hooks for files shared with the S3 (OCM_SYS_RESET, OCM_REFUSED) */
 #include "os_hooks.h"

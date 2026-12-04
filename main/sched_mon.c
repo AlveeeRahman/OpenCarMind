@@ -58,6 +58,8 @@ typedef struct {
 
 static job_t         s_jobs[MAX_JOBS];
 static volatile int  s_n;
+static volatile mem_level_t s_mem_level;           /* internal-RAM pressure, updated by mem_update() */
+static bool         s_mem_denied_said;              /* one refusal event per pressure episode */
 static portMUX_TYPE  s_mux = portMUX_INITIALIZER_UNLOCKED;
 static sched_system_t s_sys;
 
@@ -342,6 +344,34 @@ static void restart_hung(const char *name)
     OCM_SYS_RESET(SYS_RESET_MONITOR, (void)0); esp_restart();
 }
 
+/* Re-reads the internal heap and moves the level (mem_level.h). */
+static void mem_update(void)
+{
+    uint32_t f = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    uint32_t b = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    mem_level_t prev = s_mem_level, now = mem_classify(f, b, prev);
+    if (now == prev) return;
+    s_mem_level = now;
+    if (now == MEM_OK) s_mem_denied_said = false;
+    sys_event(now == MEM_CRITICAL ? EV_ERROR : now == MEM_LOW ? EV_WARN : EV_INFO, "RAM %s: %lu B free, block %lu B",
+              mem_level_name(now), (unsigned long)f, (unsigned long)b);
+}
+
+mem_level_t sched_mem_level(void) { return s_mem_level; }
+
+bool sched_mem_admit(sched_job_t job, size_t need_bytes)
+{
+    uint32_t f = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    uint32_t b = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    if (s_mem_level == MEM_OK && mem_admit(f, b, (uint32_t)need_bytes)) return true;
+    if (!s_mem_denied_said) {
+        s_mem_denied_said = true;
+        sys_event(EV_WARN, "RAM: %s postponed (needs %u B, %lu free)", job >= 0 && job < s_n ? s_jobs[job].s.name : "task",
+                  (unsigned)need_bytes, (unsigned long)f);
+    }
+    return false;
+}
+
 static void monitor_task(void *arg)
 {
     (void)arg;
@@ -350,6 +380,7 @@ static void monitor_task(void *arg)
     bool stable_noted = false;
     for (int tick = 1;; tick++) {
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(MONITOR_MS));        /* fixed-rate, no drift */
+        mem_update();                                             /* internal-RAM pressure, every tick */
         int64_t now = esp_timer_get_time();
         if (!stable_noted && now / 1000 > STABLE_UPTIME_MS) { s_rtc_abnormal = 0; stable_noted = true; }
 

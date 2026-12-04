@@ -16,7 +16,7 @@ int  units_from_timezone(const char *tz);
 /* "metric", "us", "uk" -> units; "auto" or anything else -> -1. */
 int  units_parse(const char *s);
 const char *units_name(units_t u);
-const char *units_econ_label(units_t u);    /* "km/L" or "mpg" */
+const char *units_econ_label(units_t u);    /* "km/L", "mpg" (US gallon) or "MPG (UK)" (imperial gallon) */
 const char *units_dist_label(units_t u);    /* "km" or "mi" */
 
 /* Where a fuel rate came from. Older cars fall down the list; nothing is guessed past the estimates. FUEL_PHYS and

@@ -27,6 +27,7 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "ecu_select.h"
+#include "obd_multi.h"                /* multi-PID request splitting */
 #include "obd_gate.h"                 /* read-only request gate, VIN privacy, model year */
 #if BOARD_MOSAICO
 #include "ids_svc.h"                   /* the network guard's link head: the round-trip hook (a counter, no more) */
@@ -358,12 +359,13 @@ static uint64_t s_fast_fields[2];
 static uint32_t s_cycle_ms = 1500;
 static uint32_t s_level_seen_ms;                    /* fuel-level read time last given to the tank learner */
 
-/* Query one PID and store every table field it carries. Returns false when nothing decoded. */
-static bool poll_pid(uint8_t pid)
+/* Reply length of each mode-01 PID as this car's engine computer gave it to a single-PID request (0 = not seen yet).
+   A multi-PID reply is split with these lengths, so no fixed table decides how many bytes a PID carries. */
+static uint8_t s_pid_len[256];
+
+/* Store every table field one PID's data carries. Returns false when nothing decoded. */
+static bool store_pid(uint8_t pid, const uint8_t *b, int n)
 {
-    uint8_t b[16];
-    int n = query_pid(pid, b, sizeof b, NULL, 0);
-    if (n <= 0) return false;
     bool any = false;
     STATUS_LOCK();
     for (int i = 0; i < F_COUNT; i++) {
@@ -378,6 +380,80 @@ static bool poll_pid(uint8_t pid)
     }
     STATUS_UNLOCK();
     return any;
+}
+
+/* Query one PID and store every table field it carries. Returns false when nothing decoded. */
+static bool poll_pid(uint8_t pid)
+{
+    uint8_t b[16];
+    int n = query_pid(pid, b, sizeof b, NULL, 0);
+    if (n <= 0) return false;
+    if (n < 16) s_pid_len[pid] = (uint8_t)n;            /* a full buffer may be cut short: never learn that length */
+    return store_pid(pid, b, n);
+}
+
+/* Multi-PID requests (CONFIG_OBD_MULTI_PID): only on ISO 15765-4 CAN with response counts working, only for PIDs whose
+   reply length this drive has already seen, and off for the rest of the drive after MULTI_FAIL_MAX replies that do not
+   split cleanly. One request instead of up to six cuts the fast cycle, so speed and pedal changes reach the model sooner. */
+#define MULTI_MAX      6
+#define MULTI_FAIL_MAX 3
+static bool s_multi_on;
+static int  s_multi_fail;
+
+/* Poll pids[0..k) in one request. Returns the number of PIDs decoded, -1 when the reply did not split cleanly (the caller
+   then polls them one by one), 0 when the link went down. */
+static int poll_multi(const uint8_t *pids, int k)
+{
+    char cmd[20], resp[256], hex[600];
+    int n = snprintf(cmd, sizeof cmd, "01");
+    int bytes = 1;
+    for (int i = 0; i < k; i++) { n += snprintf(cmd + n, sizeof cmd - n, "%02X", pids[i]); bytes += 1 + s_pid_len[pids[i]]; }
+    int frames = obd_multi_frames(bytes);
+    if (s_resp_count && frames <= 15) snprintf(cmd + n, sizeof cmd - n, "%X", frames);
+    int rc = elm_transact(cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS);
+    if (rc == -2) return 0;
+    if (rc <= 0 || resp_is_error(resp)) return -1;
+    collapse_hex(resp, hex, sizeof hex);
+    const char *p = strstr(hex, "41");
+    if (!p) return -1;
+    uint8_t b[96];
+    int nb = 0;
+    for (p += 2; p[0] && p[1] && nb < (int)sizeof b; p += 2) {
+        int hi = hexval(p[0]), lo = hexval(p[1]);
+        if (hi < 0 || lo < 0) break;
+        b[nb++] = (uint8_t)(hi << 4 | lo);
+    }
+    uint8_t pid[MULTI_MAX], off[MULTI_MAX];
+    int seen = obd_multi_split(b, nb, pids, k, s_pid_len, pid, off, MULTI_MAX);
+    if (seen < 0) return -1;
+    for (int i = 0; i < seen; i++) store_pid(pid[i], b + off[i], s_pid_len[pid[i]]);
+    return seen;
+}
+
+/* The fast list, batched when it can be; PIDs without a known length (first cycle of a drive) go one by one. */
+static bool poll_fast(const uint8_t *fast, int nf)
+{
+    bool any_ok = false;
+    uint8_t batch[MULTI_MAX];
+    int k = 0;
+    for (int i = 0; i <= nf && s_link_up && !s_halt; i++) {
+        bool flush = i == nf || k == MULTI_MAX;
+        if (flush && k) {
+            int r = k == 1 ? (poll_pid(batch[0]) ? 1 : 0) : poll_multi(batch, k);
+            if (r < 0) {
+                if (++s_multi_fail >= MULTI_FAIL_MAX && s_multi_on) {
+                    s_multi_on = false;
+                    sys_event(EV_INFO, "Multi-PID off for this drive: %d bad replies", s_multi_fail);
+                }
+                for (int j = 0; j < k && s_link_up && !s_halt; j++) any_ok |= poll_pid(batch[j]);
+            } else any_ok |= r > 0;
+            k = 0;
+        }
+        if (i == nf) break;
+        if (s_multi_on && s_pid_len[fast[i]]) batch[k++] = fast[i];
+        else any_ok |= poll_pid(fast[i]);
+    }
+    return any_ok;
 }
 
 /* Coolant, STFT and LTFT are model inputs; they join the fast tier when requests are cheap */
@@ -800,13 +876,13 @@ void elm_resume(void)
 static void run_explore(void)
 {
     s_explore_req = false;
-    if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) < 4096) {   /* never start optional work short of RAM */
+    static sched_job_t job = -1;
+    if (job < 0) job = sched_register("link_search", 90000, 90000, true);
+    if (!sched_mem_admit(job, 4096)) {                   /* never start optional work short of RAM (sched_mon.h) */
         show_prompt("Search postponed: memory low. Try again soon.", 10000);
         return;
     }
     s_exploring = true;
-    static sched_job_t job = -1;
-    if (job < 0) job = sched_register("link_search", 90000, 90000, true);
     sched_set_expected(job, true);
     sched_begin(job);
     char resp[256], hex[64], text[64], dpn[12] = "";
@@ -940,6 +1016,9 @@ static void obd_task(void *arg)
                 if (FIELDS[i].pid == fast[k]) { s_fast_fields[i / 64] |= 1ULL << (i % 64); break; }
         s_cycle_ms = 1500;
         int64_t last_cycle_us = 0;
+        memset(s_pid_len, 0, sizeof s_pid_len);          /* lengths are learnt again for each drive (the car may differ) */
+        s_multi_on = CONFIG_OBD_MULTI_PID && s_resp_count;  /* s_resp_count: ISO 15765-4 CAN and response counts work */
+        s_multi_fail = 0;
 
         STATUS_LOCK();
         g_status.ble = BLE_ST_LOGGING;
@@ -983,7 +1062,7 @@ static void obd_task(void *arg)
             sched_begin(poll_job);
             if (strcmp(s_cur_header, s_poll_header) != 0) set_header(s_poll_header);   /* the DTC read below goes to every computer */
             bool any_ok = false;
-            for (int i = 0; i < nf && s_link_up && !s_halt; i++) any_ok |= poll_pid(fast[i]);
+            any_ok |= poll_fast(fast, nf);
             /* a few slow PIDs per cycle, round robin; custom PIDs share the rotation */
             int total_slow = ns + (int)s_custom_n;
             for (int k = 0; k < SLOW_PER_CYCLE && total_slow > 0 && s_link_up && !s_halt; k++) {

@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include "esp_log.h"
 #include "custom_pids.h"
+#include "obd_gate.h"
 #include "events.h"
 #include <stdbool.h>
 
@@ -180,6 +181,7 @@ size_t custom_pids_load(const char *path, custom_pid_t *out, size_t max)
         /* read-only services only: 01 current data, 09 vehicle info, 21/22 read data by local id / identifier. This file
            and the remote config can otherwise send any request to any ECU, ECU resets and writes included. */
         if (!read_only_service(c->cmd)) { sys_event(EV_WARN, "Custom PID %s refused: not a read-only service", c->cmd); continue; }
+        if (obd_req_private(c->cmd)) { sys_event(EV_WARN, "Custom PID %s refused: identifies the car", c->cmd); continue; }
         size_t H = strlen(c->header);
         if (H && !((H == 3 || H == 6) && all_hex(c->header))) { sys_event(EV_WARN, "Custom PID header %s refused", c->header); continue; }
         char m[3] = {c->cmd[0], c->cmd[1], 0};

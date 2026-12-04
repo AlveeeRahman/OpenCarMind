@@ -33,6 +33,7 @@ void log_move_start(void);
 #include "cJSON.h"
 #include "board.h"
 #include "sdlog.h"
+#include "uploader.h"
 #include "version.h"
 #include "esp_attr.h"
 #include "events.h"
@@ -312,16 +313,12 @@ static esp_err_t open_session_locked(void)
     s_raw_bytes = s_raw_synced = s_pat_bytes = s_pat_synced = s_ml_bytes = s_ml_synced = 0;
     s_last_sync_ms = esp_timer_get_time() / 1000;
 
-    uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_BASE);
-    char macs[18];
-    snprintf(macs, sizeof macs, "%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
     if (s_meta) cJSON_Delete(s_meta);
     s_meta = cJSON_CreateObject();
     cJSON_AddNumberToObject(s_meta, "schema_version", 1);
     cJSON_AddNumberToObject(s_meta, "session_id", s_session);
-    cJSON_AddStringToObject(s_meta, "device_mac", macs);
+    cJSON_AddStringToObject(s_meta, "board", uploader_board_id());   /* random, made once per board: no hardware address */
     cJSON_AddStringToObject(s_meta, "firmware", CARMIND_FW_STRING);
     cJSON_AddItemToObject(s_meta, "adapter", cJSON_CreateObject());
     cJSON *veh = cJSON_AddObjectToObject(s_meta, "vehicle");
