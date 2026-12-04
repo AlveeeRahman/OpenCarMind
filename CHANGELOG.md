@@ -6,6 +6,8 @@ Beta for the ESP32-S3, built from `main`: every change on `main` since the 2.5.1
 
 A new brand, a screen made for the LCD, and a visible power-off.
 
+- Known diesel engines use the reported fuel-rate PID for economy. If it is unavailable, the board leaves the fuel rate missing rather than using an unvalidated gasoline estimate.
+
 - **Connects on its own when a car is awkward**: on cars where several computers answer at once (engine and transmission, hybrid systems), the logger now picks the engine (7E8, or 18DAF110 on 29-bit CAN), checks that it answers RPM on its own address and polls it directly, so the supported-PID list and every reading come from the engine. With no engine data for a minute it searches by itself: every protocol, each computer on its own address, RPM on each, and keeps the one that works (once per connection; read-only, nothing is written to the car or the adapter). A BOOT double-click starts the same search at any time, or shows the link when it is working. With no adapter in range it lifts the saved-adapter lock for 90 s so a different adapter can be found; only devices that look like OBD adapters are tried. The result is on screen and in the session file (`search`, `poll_ecu`).
 - The LED and CPU-monitor tasks keep their stacks in PSRAM, leaving internal RAM for Bluetooth, Wi-Fi and the search; a task that cannot start is now reported instead of failing silently.
 - Page 1 labels the coolant CAR TEMP and page 5 labels the chip's own temperature SYS TEMP.
