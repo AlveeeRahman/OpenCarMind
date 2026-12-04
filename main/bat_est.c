@@ -113,6 +113,17 @@ static void step(int64_t release_us)
         bat_soh_init(&s_soh, bat_model_qnom_ah(), s_soh_saved_ok ? &s_soh_saved : NULL);
         s_e.n_full = s_soh.ref.n_full;
         s_e.soh_full = s_soh.ref.full_soh;
+#if CONFIG_OCM_BAT_WARM_SOH_PCT > 0
+        if (s_e.n_full == 0) {          /* warm start (Kconfig help): once, then the board's own full swings take over */
+            s_e.soh_full = (float)CONFIG_OCM_BAT_WARM_SOH_PCT / 100.0f;
+            s_e.n_full = 1;
+            s_soh.ref.n_full = s_e.n_full;
+            s_soh.ref.full_soh = s_e.soh_full;
+            AI_SEQ_PUT(&s_soh_seq, &s_soh_pub, &s_soh.ref);
+            s_soh_gen++;
+            ESP_LOGI(TAG, "SoH warm start %d %% (measured capacity, test firmware)", CONFIG_OCM_BAT_WARM_SOH_PCT);
+        }
+#endif
         s_init = true;
         s_next_row = release_us;
         i_avg = i;

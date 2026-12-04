@@ -39,8 +39,10 @@ int       wifi_sync_scan(wifi_seen_t *out, int max);
    wj_result_t (wifi_ui_logic.h). A wrong password does not stay saved: a new network is removed again, an old one gets
    its old password back. False when a join is already waiting (done is not called then). */
 bool      wifi_sync_join(const char *ssid, const char *password, void (*done)(int result, void *ctx), void *ctx);
-/* Forget a saved network unless the Wi-Fi task holds a pointer into the list (a round running): 1 forgotten,
-   0 not saved, -1 busy. The screen's Forget and the USB door's WIFI-FORGET both go through here. */
+/* Forget a saved network: 1 forgotten, 0 not saved, -2 the list could not be written, 2 queued because a round holds a
+   pointer into the list (the Wi-Fi task applies it when the round ends and calls wifi_sync_forget_done with the result).
+   The screen's Forget and the USB door's WIFI-FORGET both go through here. */
 int       wifi_sync_forget(const char *ssid);
+void      wifi_sync_forget_done(int result);       /* the board's: a queued forget was applied (1, 0 or -2) */
 int       wifi_sync_add(const char *ssid, const char *password);   /* the door's WIFI-ADD under the round lock: 1 ok, 0 rejected, -1 busy */
 #endif

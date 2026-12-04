@@ -20,6 +20,9 @@ CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_32=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
+# 2026-11-20, the Astryx type steps on Drive: 26 (titles, tile values, the class) and 34 (RPM), each step >= 1.25x
+CONFIG_LV_FONT_MONTSERRAT_26=y
+CONFIG_LV_FONT_MONTSERRAT_34=y
 CONFIG_LV_USE_CUSTOM_MALLOC=y
 CONFIG_ESP_BROWNOUT_DET=y
 # Wi-Fi only sets the clock (one HTTPS HEAD): 2 static RX and 4 static TX buffers, ~1.6 KB internal RAM each.
@@ -57,3 +60,9 @@ CONFIG_ESP_COREDUMP_CHECKSUM_SHA256=y
 # for large RGB565 fills and image copies. With CONFIG_OCM_PPA_LVGL off that file is empty and LVGL runs its plain C loops.
 CONFIG_LV_DRAW_SW_ASM_CUSTOM=y
 CONFIG_LV_DRAW_SW_ASM_CUSTOM_INCLUDE="ocm_lv_blend_hook.h"
+
+# REV-SeOL: Edge-SeOL on R.E.V in the car (main/rev_aol.c), as on the S3 car board
+CONFIG_CARMIND_REV_AOL=y
+
+# Wi-Fi privacy (2026-11-20): answer no pings and send no ICMP errors; Wi-Fi is for the clock only
+# CONFIG_LWIP_ICMP is not set

@@ -26,6 +26,7 @@
 #include "units.h"
 #include "remote_config.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "wifi_sync.h"
 #include "sdlog.h"
 #include "esp_heap_caps.h"
@@ -74,10 +75,10 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
  * Logs one line per scan so a missing network is visible in the monitor. */
 static wifi_cred_t *pick_network(int8_t *rssi)
 {
-    wifi_scan_config_t sc = {
+    wifi_scan_config_t sc = {                          /* passive: listen for beacons, send no probe requests */
         .show_hidden = true,
-        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
-        .scan_time.active = {.min = 60, .max = 120},
+        .scan_type = WIFI_SCAN_TYPE_PASSIVE,
+        .scan_time.passive = 150,                      /* > one 102.4 ms beacon interval a channel */
     };
     if (esp_wifi_scan_start(&sc, true) != ESP_OK) { ESP_LOGW(TAG, "scan failed"); return NULL; }
     uint16_t n = 24;
@@ -163,6 +164,16 @@ static bool jump_ok(int64_t epoch)
 }
 #endif
 
+/* First connect decides the display units from the country the access point broadcasts (802.11d); reading the beacon
+   sends nothing. A stored choice or config.json "units" wins (units.c). */
+static void detect_units(void)
+{
+    wifi_ap_record_t ap = {0};
+    char cc[3] = "";
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) { cc[0] = ap.country.cc[0]; cc[1] = ap.country.cc[1]; cc[2] = 0; }
+    units_detect(cc, remote_config_get()->timezone);
+}
+
 static bool sync_clock(void)
 {
     const char *host = remote_config_time_host();
@@ -180,6 +191,7 @@ static bool sync_clock(void)
     };
     int64_t t0 = esp_timer_get_time();
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (c) esp_http_client_delete_header(c, "User-Agent");   /* init adds "ESP32 HTTP Client/1.0"; send none */
     esp_err_t err = c ? esp_http_client_perform(c) : ESP_FAIL;
     int64_t rtt_us = esp_timer_get_time() - t0;
     if (c) esp_http_client_cleanup(c);
@@ -221,16 +233,6 @@ static void set_wifi_state(wifi_state_t st)
 }
 
 /* Stay connected for CONFIG_SYNC_STAY_CONNECTED_S, ending early if the link drops or the drive starts. */
-static void stay_connected(void)
-{
-    for (int s = 0; s < CONFIG_SYNC_STAY_CONNECTED_S && s_connected && !driving(); s++) {
-        wifi_ap_record_t ap;
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) { STATUS_LOCK(); g_status.wifi_rssi = ap.rssi; STATUS_UNLOCK(); }
-        EventBits_t w = xEventGroupWaitBits(s_ev, LOST_BIT, pdTRUE, pdFALSE, pdMS_TO_TICKS(1000));
-        if (w & LOST_BIT) { sys_event(EV_WARN, "Wi-Fi lost (reason %d)", s_last_reason); break; }
-    }
-}
-
 /* One attempt: scan, connect, set the clock, linger briefly, disconnect. Returns true when the clock was set. */
 static bool sync_once(void)
 {
@@ -263,13 +265,7 @@ static bool sync_once(void)
 
     set_wifi_state(WIFI_ST_CONNECTED);
     SYS_EVENT_NET(EV_INFO, "Wi-Fi connected: %s", net->ssid);
-    {
-        /* first connect decides the display units from the country the access point broadcasts (802.11d) */
-        wifi_ap_record_t ap = {0};
-        char cc[3] = "";
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) { cc[0] = ap.country.cc[0]; cc[1] = ap.country.cc[1]; cc[2] = 0; }
-        units_detect(cc, remote_config_get()->timezone);
-    }
+    detect_units();
     bool ok = false;
     for (int attempt = 0; attempt < 3 && !ok && s_connected && !driving(); attempt++) ok = sync_clock();
     if (uploader_wifi_enabled()) {
@@ -284,7 +280,7 @@ static bool sync_once(void)
             EventBits_t w = xEventGroupWaitBits(s_ev, LOST_BIT, pdTRUE, pdFALSE, pdMS_TO_TICKS(10000));
             if (w & LOST_BIT) { sys_event(EV_WARN, "Wi-Fi lost (reason %d)", s_last_reason); break; }
         }
-    } else if (ok) stay_connected();
+    }   /* clock only (owner, 2026-11-20): no linger, the link drops as soon as the time is set */
     IDS_HOOK(ids_hook_wifi_leave()); esp_wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(500));
     set_wifi_state(WIFI_ST_IDLE);
@@ -516,6 +512,7 @@ static struct {
 } s_join;                                /* under s_join_mux */
 
 static bool join_round(bool radio);
+static void forget_queued(void);
 
 static bool radio_up(void)
 {
@@ -530,6 +527,13 @@ static bool radio_up(void)
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_err_t e = esp_wifi_init(&cfg);
     if (e == ESP_OK) e = esp_wifi_set_mode(WIFI_MODE_STA);
+    /* privacy: a new random station MAC each time the driver starts (every round), never the factory address that names
+       Espressif. Unicast, locally administered (bit 0 of byte 0 clear, as esp_wifi_set_mac requires; bit 1 set). Set
+       before esp_wifi_start (the interface must be disabled). If it fails the driver does not start: fail closed. */
+    uint8_t mac[6];
+    esp_fill_random(mac, sizeof mac);
+    mac[0] = (uint8_t)((mac[0] & 0xFC) | 0x02);
+    if (e == ESP_OK) e = esp_wifi_set_mac(WIFI_IF_STA, mac);
     if (e == ESP_OK) e = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     if (e == ESP_OK) { s_up = true; e = esp_wifi_start(); }
     if (e != ESP_OK) {
@@ -618,6 +622,7 @@ static void s31_task(void *arg)
         else ok = radio && wifi_creds_count() ? sync_once() : false;
         if (wifi_state_now() == WIFI_ST_SCANNING) set_wifi_state(WIFI_ST_IDLE);
         if (radio) radio_put();
+        forget_queued();
         xSemaphoreGive(s_hold);
         if (uploader_wifi_enabled()) wait_s = CONFIG_SYNC_SCAN_INTERVAL_S;
         else if (ok) wait_s = CONFIG_SYNC_RESYNC_INTERVAL_H * 3600U;
@@ -663,7 +668,9 @@ static bool wifi_up(bool owner)
     if (!s_ev) {                         /* first start: netif, event loop and handlers once; the driver on demand */
         esp_err_t e = esp_netif_init();
         if (e == ESP_OK) { e = esp_event_loop_create_default(); if (e == ESP_ERR_INVALID_STATE) e = ESP_OK; }
-        if (e == ESP_OK && !esp_netif_create_default_wifi_sta()) e = ESP_FAIL;
+        esp_netif_t *sta = e == ESP_OK ? esp_netif_create_default_wifi_sta() : NULL;
+        if (e == ESP_OK && !sta) e = ESP_FAIL;
+        if (e == ESP_OK) e = esp_netif_set_hostname(sta, "");   /* empty: lwIP sends no DHCP hostname ("espressif") */
         if (e == ESP_OK) e = esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event, NULL, NULL);
         if (e == ESP_OK) e = esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event, NULL, NULL);
         if (e == ESP_OK) { s_ev = xEventGroupCreate(); if (!s_ev) e = ESP_ERR_NO_MEM; }
@@ -693,7 +700,7 @@ int wifi_sync_scan(wifi_seen_t *out, int max)
     if (driving() || !wifi_sync_up()) return -1;
     if (xSemaphoreTake(s_hold, pdMS_TO_TICKS(3000)) != pdTRUE) return -1;   /* a round is connecting or connected */
     if (!radio_get()) { xSemaphoreGive(s_hold); return -1; }
-    wifi_scan_config_t sc = { .show_hidden = false, .scan_type = WIFI_SCAN_TYPE_ACTIVE, .scan_time.active = {.min = 60, .max = 120} };
+    wifi_scan_config_t sc = { .show_hidden = false, .scan_type = WIFI_SCAN_TYPE_PASSIVE, .scan_time.passive = 150 };   /* no probe requests */
     EXT_RAM_BSS_ATTR static wifi_ap_record_t ap[40];
     uint16_t n = sizeof ap / sizeof ap[0];
     esp_err_t e = esp_wifi_scan_start(&sc, true);
@@ -731,12 +738,32 @@ bool wifi_sync_join(const char *ssid, const char *password, void (*done)(int res
     return ok;
 }
 
+static char s_forget_later[33];                  /* a forget asked during a round, applied when it ends (s_join_mux) */
+
 int wifi_sync_forget(const char *ssid)
 {
-    if (s_hold && xSemaphoreTake(s_hold, pdMS_TO_TICKS(200)) != pdTRUE) return -1;
+    if (s_hold && xSemaphoreTake(s_hold, pdMS_TO_TICKS(200)) != pdTRUE) {
+        portENTER_CRITICAL(&s_join_mux);
+        strlcpy(s_forget_later, ssid, sizeof s_forget_later);
+        portEXIT_CRITICAL(&s_join_mux);
+        return 2;                                    /* queued: the round ends within its connect and clock timeouts */
+    }
     int r = !wifi_creds_find(ssid) ? 0 : wifi_creds_remove(ssid) ? 1 : -2;
     if (s_hold) xSemaphoreGive(s_hold);
     return r;
+}
+
+/* the Wi-Fi task, holding s_hold after a round: apply a forget that waited for it */
+static void forget_queued(void)
+{
+    char ssid[33];
+    portENTER_CRITICAL(&s_join_mux);
+    memcpy(ssid, s_forget_later, sizeof ssid);
+    s_forget_later[0] = 0;
+    portEXIT_CRITICAL(&s_join_mux);
+    if (!ssid[0]) return;
+    int r = !wifi_creds_find(ssid) ? 0 : wifi_creds_remove(ssid) ? 1 : -2;
+    wifi_sync_forget_done(r);
 }
 
 /* The USB door's WIFI-ADD, under the same round lock: an add or a password change never lands while a round reads the
@@ -813,14 +840,8 @@ static bool join_round(bool radio)
     if (c) { c->fail_count = 0; c->retry_after_ms = 0; }
     set_wifi_state(WIFI_ST_CONNECTED);
     sys_event(EV_INFO, "Wi-Fi joined from the screen");
-    {
-        wifi_ap_record_t ap = {0};
-        char cc[3] = "";
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) { cc[0] = ap.country.cc[0]; cc[1] = ap.country.cc[1]; cc[2] = 0; }
-        units_detect(cc, remote_config_get()->timezone);
-    }
+    detect_units();
     for (int attempt = 0; attempt < 3 && !clock_ok && s_connected && !driving(); attempt++) clock_ok = sync_clock();
-    if (clock_ok) stay_connected();
     esp_wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(500));
     set_wifi_state(WIFI_ST_IDLE);

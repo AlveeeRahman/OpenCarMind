@@ -30,8 +30,15 @@ void bat_soh_init(bat_soh_t *s, float qnom_ah, const soh_ref_t *saved)
     memset(s, 0, sizeof *s);
     cycle_reset(&s->cyc);
     s->qnom_ah = qnom_ah > 0.0f ? qnom_ah : 1.0f;
-    if (saved && bat_soh_ref_valid(saved)) s->ref = *saved;
-    else { memset(&s->ref, 0, sizeof s->ref); s->ref.magic = BAT_SOH_MAGIC; }
+    if (saved && bat_soh_ref_valid(saved)) {
+        s->ref = *saved;
+        /* full_soh is relative to the nominal of the build that saved it: a changed nominal rescales it once */
+        if (s->ref.qnom_ah > 0.0f && s->ref.n_full && s->ref.qnom_ah != s->qnom_ah) {
+            float f = s->ref.full_soh * s->ref.qnom_ah / s->qnom_ah;
+            s->ref.full_soh = f < 0.3f ? 0.3f : (f > 1.3f ? 1.3f : f);
+        }
+    } else { memset(&s->ref, 0, sizeof s->ref); s->ref.magic = BAT_SOH_MAGIC; }
+    s->ref.qnom_ah = s->qnom_ah;
 }
 
 float bat_soh_q_between(const float g[BAT_SOH_GRID_N], float v1, float v2)

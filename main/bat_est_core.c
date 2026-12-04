@@ -84,7 +84,9 @@ void bat_est_init(bat_est_t *e, float z0, float p0_z, float p0_v, float soh, boo
 void bat_est_boot(bat_est_t *e, const bat_persist_t *s, float v, float i)
 {
     if (s && bat_persist_valid(s)) {
-        bat_est_init(e, s->z, 0.0025f, BAT_P0_V, s->soh, true);       /* (5 %)^2: the time it was off is unknown */
+        /* soh was saved relative to the nominal of that build; a changed nominal rescales it (65 -> 76 mAh, 2026-11-19) */
+        float soh = s->qnom_mah ? clampf(s->soh * (float)s->qnom_mah / (QNOM_AH * 1000.0f), 0.3f, 1.3f) : s->soh;
+        bat_est_init(e, s->z, 0.0025f, BAT_P0_V, soh, true);          /* (5 %)^2: the time it was off is unknown */
         e->dcir = s->dcir; e->dcir_new = s->dcir_new; e->n_q = s->n_q; e->n_dcir = s->n_dcir;
         e->anchored = (s->flags & 1u) != 0;
         e->anchor_z = s->z;
@@ -167,9 +169,14 @@ static void anchor(bat_est_t *e, float z)
         if (fabsf(dz) >= BAT_SOH_MIN_DZ) {
             float m = e->ah_since / (dz * QNOM_AH);          /* the capacity seen, over the nominal */
             if (m >= 0.3f && m <= 1.3f) {
-                e->soh = e->n_q ? e->soh + 0.2f * (m - e->soh) : 0.5f * (e->soh + m);
+                const bool full = fabsf(dz) >= BAT_FULL_DZ;
+                if (full) { e->soh_full = e->n_full ? e->soh_full + 0.2f * (m - e->soh_full) : m; e->n_full++; }
+                /* soh, the capacity the filter divides by: partial swings count only until a full swing exists. Their
+                   anchors sit on the OCV table, which is not fitted to this cell: on the 2026-11-19 logs partial charges
+                   read 5 to 7 % above the full-swing count (80 mAh against 75 to 76 mAh), the full swings agree to 1 %. */
+                if (full) e->soh = e->soh_full;
+                else if (!e->n_full) e->soh = e->n_q ? e->soh + 0.2f * (m - e->soh) : 0.5f * (e->soh + m);
                 e->n_q++;
-                if (fabsf(dz) >= BAT_FULL_DZ) { e->soh_full = e->n_full ? e->soh_full + 0.2f * (m - e->soh_full) : m; e->n_full++; }
             }
         }
     }
@@ -236,6 +243,7 @@ void bat_est_persist(const bat_est_t *e, bat_persist_t *o)
     o->dcir_new = e->dcir_new;
     o->n_q = e->n_q;
     o->n_dcir = e->n_dcir;
+    o->qnom_mah = (uint16_t)(QNOM_AH * 1000.0f + 0.5f);
 }
 
 bool bat_persist_valid(const bat_persist_t *p)

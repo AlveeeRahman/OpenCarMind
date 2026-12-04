@@ -79,6 +79,7 @@ static void hv_core(health_view_t *v)
         v->soh_ref_n = be.soh_ref_n;
         v->soh_src = be.soh_src == SOH_SRC_FULL ? HV_SOH_FULL : be.soh_src == SOH_SRC_MODEL ? HV_SOH_MODEL : HV_SOH_LEARNING;
         v->soh_pct = be.soh_src == SOH_SRC_FULL ? be.soh_full_pct : be.soh_src == SOH_SRC_MODEL ? be.soh_model_pct : 0.0f;
+        if (v->soh_pct > 100.0f) v->soh_pct = 100.0f;   /* a cell above its nominal is a full cell, not "102 %" (owner, 2026-11-19) */
     }
 #endif
 #if CONFIG_OCM_BAT_ANOM
@@ -200,14 +201,40 @@ static int now_minutes(void)
 /* the issues that may raise the banner (an AI refusal is shown in the app and logged only) */
 #define HM_BANNER ((1u << HI_BAT_WORN) | (1u << HI_BAT_ANOM) | (1u << HI_GUARD_BLOCK) | (1u << HI_ADAPTER))
 
+/* Settings > Clear health notifications: the UI sets the flag, health_mon (the lists' and banner's only writer) applies
+   it. The recent lists and health_mon's banner go; the issues active now are acknowledged, so the Home dot goes quiet
+   until one of them clears and comes back, or a new one starts. The issue cards in the Health app still show the state. */
+static volatile bool s_clear_req;
+void health_mon_clear(void) { s_clear_req = true; }
+
 void health_mon_tick(void)
 {
     EXT_RAM_BSS_ATTR static health_view_t v;
-    static uint32_t active;
+    static uint32_t active, ack;
     hv_core(&v);
     if (!v.ai_started) return;                     /* nothing is judged before the services run */
     uint8_t worst;
     uint32_t m = hs_issues(&v, &worst);
+    if (s_clear_req) {
+        s_clear_req = false;
+        ack = m;
+        ai_seq_write_begin(&s_ri_seq);
+        memset(s_ri, 0, sizeof s_ri);
+        ai_seq_write_end(&s_ri_seq);
+        STATUS_LOCK();
+        if (s_ban.text[0] && !strcmp(g_status.alarm_text, s_ban.text)) { g_status.alarm_text[0] = 0; g_status.alarm_critical = false; }
+        STATUS_UNLOCK();
+        ai_seq_write_begin(&s_ban_seq);
+        s_ban.text[0] = 0;
+        ai_seq_write_end(&s_ban_seq);
+        sys_event(EV_INFO, "Health notifications cleared");
+    }
+    ack &= ~(active & ~m);                         /* a cleared issue that comes back notifies again */
+    worst = HS_GOOD;                               /* the Home dot: the worst issue not acknowledged */
+    for (int k = 0; k < HI_N; k++) {
+        hs_card_t c;
+        if (((m & ~ack) & (1u << k)) && hs_issue_card(&v, k, -1, &c) && c.sev > worst) worst = c.sev;
+    }
     s_worst = worst;
     uint32_t on = m & ~active, off = active & ~m;
     active = m;

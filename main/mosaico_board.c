@@ -1,4 +1,5 @@
 #include "mosaico_board.h"
+#include "usb_door.h"                    /* usb_door_quiet: the SYS line waits while a desktop pulls files */
 #include <string.h>
 #include "board.h"
 #include "board_pins_safe.h"
@@ -142,11 +143,29 @@ static void wifi_forget(void)
     int r = no ? -3 : wifi_sync_forget(ssid);     /* -1: refused while a Wi-Fi round holds a pointer into the list */
     char nb[64];
     if (no) snprintf(nb, sizeof nb, "Not forgotten: %s.", no);
-    const char *note = no ? nb : r > 0 ? "Network forgotten."
+    const char *note = no ? nb : r == 2 ? "Forgetting it as soon as the clock sync ends."
+                     : r > 0 ? "Network forgotten."
                      : r == 0 ? "Not forgotten: the network is no longer saved."
-                     : r == -1 ? "Not forgotten: Wi-Fi is busy. Try again in a minute."
                      : "Not forgotten: the list could not be written.";
     ESP_LOGI(TAG, "Wi-Fi network forget from the screen: %s", note);     /* the name stays out of the log */
+    wifi_list_copy(note, NULL);
+}
+
+static volatile int s_forget_late;                 /* 10 + the result of a queued forget, 0 none (Wi-Fi task -> board task) */
+
+void wifi_sync_forget_done(int result)
+{
+    s_forget_late = 10 + result;
+    mosaico_board_request(MB_WIFI_LIST, 0);
+}
+
+static void wifi_list_refresh(void)
+{
+    int r = s_forget_late;
+    s_forget_late = 0;
+    const char *note = !r ? NULL : r - 10 > 0 ? "Network forgotten."
+                     : r - 10 == 0 ? "Not forgotten: the network is no longer saved." : "Not forgotten: the list could not be written.";
+    if (r) ESP_LOGI(TAG, "Wi-Fi network forget after the round: %s", note);
     wifi_list_copy(note, NULL);
 }
 
@@ -404,7 +423,7 @@ static void do_request(const mb_req_t *r)
     case MB_MODEL_SET:        model_set((int)r->arg); break;
     case MB_WIFI_NOW:         wifi_now(); break;
     case MB_SETTINGS_KICK:    break;                /* wakes the loop: the settings debounce sets the next wake-up */
-    case MB_WIFI_LIST:        wifi_list_copy(NULL, NULL); break;
+    case MB_WIFI_LIST:        wifi_list_refresh(); break;
     case MB_WIFI_FORGET:      wifi_forget(); break;
     case MB_WIFI_SCAN:        wifi_scan(); break;
     case MB_WIFI_JOIN:        wifi_join(); break;
@@ -702,6 +721,7 @@ static void board_task(void *arg)
             else snprintf(pw, sizeof pw, "%.2fW", g.mv * fabs((double)g.ma) / 1e6);
             char mb[12];
             if (mok) snprintf(mb, sizeof mb, "%.0f", (double)mips); else snprintf(mb, sizeof mb, "--");
+            if (!usb_door_quiet()) {                /* the door has the console while a desktop pulls files */
 #if CONFIG_OCM_SWIPE_INTENT
             char sw[40];
             mosaico_display_swipe_brief(sw, sizeof sw);
@@ -709,6 +729,7 @@ static void board_task(void *arg)
 #else
             printf("SYS cpu=%d c0=%d c1=%d ai=%d mips=%s pwr=%s\n", (c0 + c1 + 1) / 2, c0, c1, ai, mb, pw);
 #endif
+            }
         }
         if (tick % 30 == 0 && g.ok)
             ESP_LOGI(TAG, "PWR soc=%d%% mv=%d ma=%d rem=%d/%d mAh design=%d temp=%.1fC soh=%d%% cycles=%d status=0x%04x%s", g.soc,

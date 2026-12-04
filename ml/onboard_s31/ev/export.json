@@ -4,12 +4,13 @@
  "quant_type": "w8a16",
  "outputs": [
   "man",
-  "est"
+  "est",
+  "z"
  ],
  "files": {
   "onboard.espdl": {
-   "bytes": 107760,
-   "sha256": "621f1ce3196e78a541eae402d067041cc241b125f6536aeb5cee7c23f8b03224"
+   "bytes": 107936,
+   "sha256": "4d63101baedae76a93a75dc6a83307452c46b06ca318730443a9d932d2286ea6"
   },
   "norm.json": {
    "bytes": 928,
@@ -21,5 +22,6 @@
   }
  },
  "note": "Public E.V (the esp32s3 file dfa9af416dfb) re-quantized for the ESP32-S31 by ESP-PPQ (target esp32s31, w8a16, int16_lut_step=-1) from the same ONNX graph and calibration windows; every weight dequantises to the esp32s3 value and every bias to within one esp32s3 step. The S31 target stores one weight exponent per output channel. int16_lut_step=-1: no int16 LUT, so ESP-DL runs its native int16 Relu and the chip matches the ESP-PPQ simulation bit for bit (the default step-256 LUT is evaluated nearest-neighbour on the chip).",
- "int16_lut_step": -1
+ "int16_lut_step": -1,
+ "z_note": "The same E.V weights, with the 64-value trunk activation also exported as output z for the on-board learner; man and est are identical to the file without z on all 255 calibration windows."
 }

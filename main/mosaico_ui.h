@@ -17,6 +17,9 @@
 #include "status.h"
 #include "ml_infer.h"
 #include "rev_task.h"
+#if CONFIG_CARMIND_REV_AOL
+#include "aol_glue.h"
+#endif
 #include "mosaico_board.h"
 
 /* ---- theme: every colour, font, radius and border of the launcher in one table per palette (mosaico_display.c:
@@ -66,6 +69,12 @@ uint32_t ui_accent(void);                        /* accent of the app on screen 
 #define UI_ICON      (UI_THEME.icon)
 #define UI_LIGHT     (UI_THEME.light)
 #define UI_MARGIN    16
+/* Foundations after Astryx's design conventions (2026-11-20): a 4 px grid, gaps that grow with each level of grouping,
+   corners that run parallel (inner radius = outer radius - the padding between them), and motion that only follows data
+   (a tap is never animated, so the Smart UI lift-to-settled latency in ui_metrics.c does not move). */
+#define UI_GAP_UNIT  6           /* a value and its unit */
+#define UI_DUR_FAST  150         /* ms: a bar or level gliding to a new reading; 0 with CONFIG_OCM_UI_MOTION off */
+#define UI_PRESS_SCALE 251       /* 256 = 1.0: pressed controls shrink to 0.98 while the finger is down */
 #define UI_W         480
 #define UI_H         480
 #define UI_TOP       84          /* below the two-row status bar (lv_layer_top) */
@@ -85,6 +94,9 @@ typedef struct {
     bool                obd_live;   /* adapter logging with engine data */
     bool                drive_active;   /* the OBD poll loop is in a drive (elm_drive_active) */
     int                 model;      /* ml_model_active(): the model in use, E.V or R.E.V; every model mark and name follows it */
+#if CONFIG_CARMIND_REV_AOL
+    aol_info_t          ai;         /* REV-SeOL: the car in use, its windows, lessons and judge reliability */
+#endif
 } ui_snap_t;
 
 typedef struct {
@@ -130,6 +142,9 @@ lv_obj_t *ui_card(lv_obj_t *parent, int x, int y, int w, int h, uint32_t border)
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *f, uint32_t color, const char *text);
 lv_obj_t *ui_caption(lv_obj_t *parent, const char *upper_text);      /* small UPPERCASE orange label */
 lv_obj_t *ui_pill(lv_obj_t *parent, const char *text, uint32_t color);
+/* Astryx badges and tinted buttons: the colour mixed into the card fill (14 % in both themes), text in the colour */
+uint32_t ui_tint(uint32_t color);
+void ui_badge(lv_obj_t *obj, uint32_t color);
 lv_obj_t *ui_header(lv_obj_t *parent, const char *title);           /* app title row with a round back chevron */
 /* Back: a UI_BACK_D px round chevron drawn at (x, y) inside a transparent touch area from the screen's top-left corner,
    (0, 0) to (UI_BACK_HIT_W, hit_h). parent must be a full-screen object at (0, 0). Create it before the page's other
@@ -140,6 +155,18 @@ lv_obj_t *ui_header(lv_obj_t *parent, const char *title);           /* app title
 #define UI_SB_APP_BOTTOM 76      /* status bar on app pages: y 12 + row 32 + gap 6 + counter pill 26 */
 lv_obj_t *ui_back(lv_obj_t *parent, int x, int y, int hit_h, uint32_t bg, uint32_t fg, lv_event_cb_t cb);
 lv_obj_t *ui_rect(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, int radius);   /* plain filled box */
+/* pressed feedback beside the pressed colour: the drawn box shrinks 1 px a side while the finger is down (Astryx's
+   0.98 press). A size transform, not a scale, so LVGL needs no extra layer and the tap costs no more to draw. */
+void ui_press_shrink(lv_obj_t *obj);
+/* USB door UI-METRICS: emit "D um ..." and "D si ..." lines (Smart UI metrics, Smart swipe learner), read-only */
+void ui_metrics_report(void (*emit)(const char *line));
+/* the smart-swipe ELM: accuracy (per mille), swipes learned, the OS gate state (ui_metrics.h UM_LEARNING/KEEP/OFF/WARMUP);
+   false when the learner is not in this build. LVGL task. */
+bool ui_elm_info(uint16_t *acc_pm, uint32_t *updates, uint8_t *gate);
+/* motion may run now: CONFIG_OCM_UI_MOTION on and the OS degradation ladder not asking the UI to slow down (OS_UI_SLOW,
+   when deadlines are being missed). Motion lives in the LVGL task at priority 2, below the OBD poll (5) and the
+   model (3), so it can never pre-empt them; under load it also stops costing frames. */
+bool ui_motion_ok(void);
 void      ui_set_bg(lv_obj_t *o, uint32_t c);                        /* change-only background colour */
 void      ui_glass(lv_obj_t *o);                                     /* Colour theme: glass card; else nothing */
 void      ui_grad(lv_obj_t *o, uint32_t top, uint32_t bottom);      /* 2-stop vertical gradient (Colour theme only) */

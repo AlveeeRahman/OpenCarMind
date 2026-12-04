@@ -80,6 +80,7 @@ void    health_mon_tick(void);
 uint8_t health_mon_worst(void);                /* HS_* of the active issues (the Home icon dot), any task */
 /* the banner on screen is health_mon's: its page (and severity), else -1 */
 int     health_mon_banner(const char *alarm_text, uint8_t *sev);
+void    health_mon_clear(void);                /* Settings: clear the lists and banner, acknowledge active issues */
 const char *hv_ladder_name(uint8_t os_level);  /* "normal", "AI slowed", "UI slowed", ... */
 
 /* the guard's controls (ids_svc.c): flags only, the IDS step applies them */

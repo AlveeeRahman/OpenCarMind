@@ -51,12 +51,14 @@ typedef struct {
 } bat_est_t;
 
 #define BAT_PERSIST_MAGIC 0x42455354u                 /* "BEST" */
-#define BAT_PERSIST_VER   2
+#define BAT_PERSIST_VER   3                           /* 3 (2026-11-19): qnom_mah added, so a saved soh can be rescaled when the
+                                                         nominal changes; a version-2 blob (65 mAh era) is dropped on load */
 typedef struct {
     uint32_t magic;
     uint16_t ver, flags;                              /* flags bit 0: anchored at least once */
     float    z, soh, dcir, dcir_new;
     uint32_t n_q, n_dcir;
+    uint16_t qnom_mah, pad;                           /* the nominal capacity soh is relative to */
 } bat_persist_t;
 
 /* bat_init of the reference; learn = false for the vector check */
