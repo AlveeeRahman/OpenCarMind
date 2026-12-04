@@ -70,7 +70,7 @@ typedef struct {
     uint32_t cycles, usable;            /* cycles seen, cycles with all features */
     float    full_soh;                  /* the full-ends coulomb count (bat_est_core), 0 before one */
     uint32_t n_full;
-    float    qnom_ah;                   /* the nominal full_soh is relative to (2026-11-19; a saved reference without it, the
+    float    qnom_ah;                   /* the nominal full_soh is relative to (a saved reference without it, the
                                            65 mAh era, no longer matches sizeof and is learnt again) */
 } soh_ref_t;
 

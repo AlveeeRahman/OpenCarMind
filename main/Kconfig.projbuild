@@ -262,10 +262,20 @@ menu "OBD Logger Configuration"
                 task already reads every 2 s. No new I2C traffic and no gauge writes. The learnt capacity, R0 and the
                 last SoC are kept in NVS at most every 10 minutes and on the safe-shutdown path.
         config OCM_BAT_NOMINAL_MAH
-            int "Battery nominal capacity in mAh (UNVERIFIED: 65 mAh is the cell's label, not a measurement)"
+            int "Battery nominal capacity in mAh (76: measured on the ESP-Mosaico's cell, labelled 65)"
             depends on OCM_BAT_EST
             range 20 5000
-            default 65
+            default 76
+        config OCM_BAT_WARM_SOH_PCT
+            int "Battery SoH warm start in % (0 = off): used once, while no full-swing count exists yet"
+            depends on OCM_BAT_EST
+            range 0 120
+            default 0
+            help
+                Optional: a SoH to start from (for example 100 for a new cell whose capacity matches
+                OCM_BAT_NOMINAL_MAH) instead of "learning" until the first full swing. The board's own full swings refine
+                it after (the 0.2 moving average in bat_est_core.c). Saved with the SoH reference, so it is applied once.
+                0 (the default) keeps the learning start.
         config OCM_BAT_LOG
             bool "Battery log for training data on the NAND (bNNNNNN.csv, one row every 10 s)"
             depends on OCM_BAT_EST && OCM_NAND_LOGS
@@ -412,6 +422,13 @@ menu "OBD Logger Configuration"
                 a prefetcher may stay: p95 must drop, the prefetched page must be ready on more than 80 % of events and
                 a one-sided Mann-Whitney test (Holm-corrected across the classes) must pass, else it is turned off.
                 The verdicts are saved in NVS and re-tested after a firmware update. About 3 KB of PSRAM.
+        config OCM_UI_MOTION
+            bool "UI motion: bars glide 150 ms to a new reading, pressed controls shrink 1 px a side"
+            default y
+            help
+                After Astryx's motion conventions: motion follows data, never a tap. A bar's first value
+                lands at once; later readings glide for UI_DUR_FAST (mosaico_ui.h). Page changes, Back and app opens
+                stay instant, so the Smart UI lift-to-settled latency (ui_metrics) is unchanged. Say n for no motion.
         config OCM_UI_PREFETCH
             bool "Smart UI arm A1: build the app (or refresh the launcher) at the press, keep it only if faster"
             depends on OCM_UI_METRICS
@@ -506,6 +523,17 @@ menu "OBD Logger Configuration"
                 between the two over USB; a new board starts on R.E.V when it is built in (stored_model). While R.E.V runs, the board learns
                 this car's fuel use (a new read-out of the model's z feature, see rev_learn.h). Say n for an E.V-only firmware;
                 the app then shows R.E.V as not available.
+        config CARMIND_REV_AOL
+            bool "REV-SeOL: Edge-SeOL learns R.E.V's class, torque and fuel in the car"
+            depends on CARMIND_REV_ENABLE
+            default y
+            help
+                The Edge-SeOL learner on every R.E.V window (on the ESP-Mosaico also on E.V): it keeps learning the
+                class, torque and fuel answers of the car in use, with no labels from a person. Its teachers are a
+                rule-based judge from speed and throttle, time, the MAF or fuel-rate reading and the measured or physics
+                torque. Brake pressure stays frozen. The frozen model's values stay in the ML CSV's rev_* columns. One
+                state per car on the card, keyed on a hash of the VIN (the VIN itself is never stored).
+                Ships as a compiled library for now (main/rev_seol); its source will be published later.
         config CARMIND_REV_PHYS
             bool "R.E.V: learn the airflow constant (polls PID 0x43 in every cycle while R.E.V runs)"
             depends on CARMIND_REV_ENABLE

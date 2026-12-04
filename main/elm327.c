@@ -27,6 +27,7 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "ecu_select.h"
+#include "obd_gate.h"                 /* read-only request gate, VIN privacy, model year */
 #if BOARD_MOSAICO
 #include "ids_svc.h"                   /* the network guard's link head: the round-trip hook (a counter, no more) */
 #endif
@@ -178,6 +179,12 @@ void elm_link_changed(bool up)
 
 int elm_transact(const char *cmd, char *resp, size_t resp_sz, uint32_t timeout_ms)
 {
+    /* read-only gate (obd_gate.h): only the OBD services and AT commands on the list ever reach the car */
+    if (!obd_req_allowed(cmd)) {
+        ESP_LOGW(TAG, "request '%.24s' refused: not on the read-only list", cmd);
+        if (resp_sz) resp[0] = 0;
+        return -3;
+    }
     if (!s_link_up) return -2;
     /* bounded: one transaction holds the lock for at most timeout_ms, so waiting longer than that means it is stuck */
     if (xSemaphoreTake(s_txn_lock, pdMS_TO_TICKS(timeout_ms + 1000)) != pdTRUE) {
@@ -406,6 +413,7 @@ static void set_header(const char *hdr)
     snprintf(cmd, sizeof cmd, "ATSH%s", hdr);
     if (elm_transact(cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS) > 0) snprintf(s_cur_header, sizeof s_cur_header, "%s", hdr);
 }
+
 
 static void poll_custom(size_t idx)
 {
@@ -706,13 +714,13 @@ static bool elm_initialise(void)
         int n = bytes_after_prefix(resp, "490201", raw, sizeof raw, NULL, 0);
         if (n >= 17) { memcpy(vin, raw, 17); vin[17] = 0; }
     }
-    ESP_LOGI(TAG, "protocol=%s vin=%s", protocol, vin);
+    ESP_LOGI(TAG, "protocol=%s vin maker %.3s (full VIN not logged)", protocol, vin);
     sys_event(EV_INFO, "ECU online: %s", protocol);
     STATUS_LOCK();
     snprintf(g_status.obd.vin, sizeof g_status.obd.vin, "%s", vin);
     snprintf(g_status.obd.protocol, sizeof g_status.obd.protocol, "%s", protocol);
     STATUS_UNLOCK();
-    sdlog_meta_set_vehicle(vin, protocol);
+    sdlog_meta_set_vehicle(vin[0] ? vin_model_year(vin) : 0, protocol);   /* the model year only: the VIN stays in RAM */
 
     pick_engine_ecu();                     /* before read_supported: the PID list must be the engine's */
     read_supported();
@@ -961,6 +969,13 @@ static void obd_task(void *arg)
         STATUS_UNLOCK();
         rev_drive_started();
         sdlog_meta_set_ml(ml_model_key(ml_model_active()), rev_cal_factor());
+#if CONFIG_CARMIND_REV_AOL
+        {
+            char car_vin[sizeof g_status.obd.vin];
+            STATUS_LOCK(); snprintf(car_vin, sizeof car_vin, "%s", g_status.obd.vin); STATUS_UNLOCK();
+            ml_aol_car(car_vin);
+        }
+#endif
         char resp[64];
         s_in_drive = true;
 

@@ -131,7 +131,7 @@ void brake_life_service(bool driving)
         s_b.hard_since = 0;
         s_b.recorded = 1;
         s_b.n_changes++;
-        s_b.change_epoch_s = t > 1767225600 ? (int64_t)t : 0;   /* 2026-01-01: no clock yet means no date */
+        s_b.change_epoch_s = t > 1767225600 ? (int64_t)t : 0;   /* no clock yet means no date */
         portEXIT_CRITICAL(&s_mux);
         ESP_LOGI(TAG, "pad change recorded (#%lu), life budget %.0f J/kg (%s)", (unsigned long)s_b.n_changes,
                  (double)s_b.life_e, s_b.calibrated ? "calibrated" : "estimate");
@@ -158,7 +158,7 @@ void brake_life_get(brake_life_view_t *o)
     o->recorded = b.recorded;
     o->change_epoch_s = b.change_epoch_s;
     o->n_changes = b.n_changes;
-    float rate = b.km_since > 20.0f ? b.e_since / b.km_since : 0;   /* J/kg per km of this owner's braking */
+    float rate = b.km_since > 20.0f ? b.e_since / b.km_since : 0;   /* J/kg per km of this driver's braking */
     o->km_to_service = rate > 0 ? fmaxf(0, (o->life_e - b.e_since) / rate) : -1;
     o->hist_n = b.hist_n;
     memcpy(o->hist_km, b.hist_km, sizeof o->hist_km);

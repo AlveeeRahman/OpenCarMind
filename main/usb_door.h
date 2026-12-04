@@ -27,3 +27,5 @@
 #pragma once
 
 void usb_door_start(void);
+/* true while a paired desktop is using the door: noisy console output should wait (usb_door.c DOOR_QUIET_MS) */
+bool usb_door_quiet(void);

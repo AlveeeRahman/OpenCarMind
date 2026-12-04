@@ -1153,12 +1153,13 @@ void sdlog_meta_set_adapter(const char *name, const char *addr, const char *ati,
     xSemaphoreGive(s_lock);
 }
 
-void sdlog_meta_set_vehicle(const char *vin, const char *protocol)
+void sdlog_meta_set_vehicle(int model_year, const char *protocol)
 {
     if (!s_meta) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     cJSON *veh = cJSON_GetObjectItem(s_meta, "vehicle");
-    meta_set_str(veh, "vin", vin);
+    if (cJSON_HasObjectItem(veh, "model_year")) cJSON_ReplaceItemInObject(veh, "model_year", cJSON_CreateNumber(model_year));
+    else cJSON_AddNumberToObject(veh, "model_year", model_year);
     meta_set_str(veh, "protocol", protocol);
     meta_flush_locked();
     xSemaphoreGive(s_lock);

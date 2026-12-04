@@ -18,7 +18,7 @@
 #include "ml_infer.h"
 #include "rev_task.h"
 #if CONFIG_CARMIND_REV_AOL
-#include "aol_glue.h"
+#include "rev_seol.h"
 #endif
 #include "mosaico_board.h"
 
@@ -69,7 +69,7 @@ uint32_t ui_accent(void);                        /* accent of the app on screen 
 #define UI_ICON      (UI_THEME.icon)
 #define UI_LIGHT     (UI_THEME.light)
 #define UI_MARGIN    16
-/* Foundations after Astryx's design conventions (2026-11-20): a 4 px grid, gaps that grow with each level of grouping,
+/* Foundations after Astryx's design conventions: a 4 px grid, gaps that grow with each level of grouping,
    corners that run parallel (inner radius = outer radius - the padding between them), and motion that only follows data
    (a tap is never animated, so the Smart UI lift-to-settled latency in ui_metrics.c does not move). */
 #define UI_GAP_UNIT  6           /* a value and its unit */
@@ -110,7 +110,7 @@ typedef struct {
     uint8_t  section;        /* ui_section_t: the app's accent */
     uint32_t icon_bg;        /* launcher tile colour (E_Apps), the glyph is dark on it */
     uint32_t icon_g1, icon_g2;   /* icon_g1: the light-theme tile (white glyph on it, H_AppsLight); icon_g2 unused */
-    const lv_image_dsc_t *icon52, *icon24;   /* Tabler outline icon, A8 (mosaico_icons.c); icon24 unused (NULL) */
+    const lv_image_dsc_t *icon52, *icon24;   /* Lucide outline icon, A8 (mosaico_icons.c); icon24 unused (NULL) */
     const lv_image_dsc_t *tile;              /* a full-colour mark that replaces the icon tile (a model mark), or NULL */
 } ocm_app_t;
 

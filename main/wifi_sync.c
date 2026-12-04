@@ -280,7 +280,7 @@ static bool sync_once(void)
             EventBits_t w = xEventGroupWaitBits(s_ev, LOST_BIT, pdTRUE, pdFALSE, pdMS_TO_TICKS(10000));
             if (w & LOST_BIT) { sys_event(EV_WARN, "Wi-Fi lost (reason %d)", s_last_reason); break; }
         }
-    }   /* clock only (owner, 2026-11-20): no linger, the link drops as soon as the time is set */
+    }   /* clock only: no linger, the link drops as soon as the time is set */
     IDS_HOOK(ids_hook_wifi_leave()); esp_wifi_disconnect();
     vTaskDelay(pdMS_TO_TICKS(500));
     set_wifi_state(WIFI_ST_IDLE);

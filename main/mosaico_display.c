@@ -50,6 +50,9 @@
 #if CONFIG_OCM_AI_SVC
 #include "health_view.h"
 #include "health_text.h"
+#if CONFIG_OCM_BAT_EST
+#include "bat_est.h"
+#endif
 #endif
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -106,8 +109,8 @@ lv_result_t lv_mem_test_core(void) { return LV_RESULT_OK; }
     .f_value = &lv_font_montserrat_20, .f_status = &lv_font_montserrat_18, .f_body = &lv_font_montserrat_18, \
     .f_label = &lv_font_montserrat_18, .f_small = &lv_font_montserrat_16
 #define THEME_SHAPES \
-    .radius_card = 24, .radius_row = 16, .radius_button = 14, .radius_tile_b = 10, .border_card = 1, .border_accent = 2, \
-    .pad_card = 14, .shadow_b = 5
+    .radius_card = 24, .radius_row = 16, .radius_button = 12, .radius_tile_b = 8, .border_card = 1, .border_accent = 1, \
+    .pad_card = 16, .shadow_b = 5
 
 static const ui_theme_t THEME_DARK = {
     .name = "dark",
@@ -204,6 +207,7 @@ static esp_lcd_panel_io_handle_t s_io;
 static lv_display_t *s_disp;
 static lv_obj_t *s_home, *s_appscr, *s_body;
 static int s_cur = -1;                         /* app index on screen, -1 = home */
+static bool s_back_off;                        /* while the Drive tile is built: no Back chevron on the main window */
 static bool s_panel_on;
 /* Screen off = brightness 0 + display off, WITHOUT the CO5300 sleep-in: measured 2026-11-11, every sleep-out (4 of 4)
    left the CST9220 touch controller answering NACK / 0xff reports from ~4.8 s after the wake (no touch until it was
@@ -359,6 +363,27 @@ lv_obj_t *ui_rect(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, 
     return r;
 }
 
+/* the degradation ladder's UI rung (os_ui_request OS_UI_SLOW), read each UI tick; the LVGL task only */
+static bool s_ui_slow;
+bool ui_motion_ok(void)
+{
+#if CONFIG_OCM_UI_MOTION
+    return !s_ui_slow;
+#else
+    return false;
+#endif
+}
+
+void ui_press_shrink(lv_obj_t *obj)
+{
+#if CONFIG_OCM_UI_MOTION
+    lv_obj_set_style_transform_width(obj, -1, LV_STATE_PRESSED);
+    lv_obj_set_style_transform_height(obj, -1, LV_STATE_PRESSED);
+#else
+    (void)obj;
+#endif
+}
+
 void ui_glass(lv_obj_t *o)
 {
     if (!UI_THEME.gradients) return;
@@ -393,11 +418,22 @@ void ui_set_bg(lv_obj_t *o, uint32_t c)
     if (lv_color_to_u32(lv_obj_get_style_bg_color(o, 0)) != lv_color_to_u32(lv_color_hex(c))) lv_obj_set_style_bg_color(o, lv_color_hex(c), 0);
 }
 
+uint32_t ui_tint(uint32_t color)
+{
+    return lv_color_to_u32(lv_color_mix(lv_color_hex(color), lv_color_hex(UI_CARD), 36)) & 0xFFFFFF;   /* 14 %: every text colour >= 4.64:1 on its tint */
+}
+/* a status word on a tinted fill, no outline (Astryx Badge); text stays >= 4.5:1 on the tint in both themes */
+void ui_badge(lv_obj_t *obj, uint32_t color)
+{
+    lv_obj_set_style_bg_color(obj, lv_color_hex(ui_tint(color)), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(obj, 0, 0);
+}
+
 lv_obj_t *ui_pill(lv_obj_t *parent, const char *text, uint32_t color)
 {
     lv_obj_t *l = ui_label(parent, UI_THEME.f_small, color, text);
-    lv_obj_set_style_border_width(l, 1, 0);
-    lv_obj_set_style_border_color(l, lv_color_hex(color), 0);
+    ui_badge(l, color);
     lv_obj_set_style_radius(l, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_pad_hor(l, 8, 0);
     lv_obj_set_style_pad_ver(l, 2, 0);
@@ -434,9 +470,11 @@ lv_obj_t *ui_back(lv_obj_t *parent, int x, int y, int hit_h, uint32_t bg, uint32
     lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(b, lv_color_hex(bg), 0);
     lv_obj_set_style_bg_color(b, lv_color_mix(lv_color_hex(UI_THEME.press_tint), lv_color_hex(bg), 64), LV_STATE_PRESSED);   /* dark: lighter, light: darker */
+    ui_press_shrink(b);
     lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
     lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_center(ui_label(b, UI_THEME.f_title, fg, LV_SYMBOL_LEFT));
+    if (s_back_off) { lv_obj_add_flag(hit, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(hit, LV_OBJ_FLAG_CLICKABLE); }
     return hit;
 }
 
@@ -979,6 +1017,9 @@ static void take_snapshot(void)
     s->nprobs = ml_get_last_probs(s->probs, 4);
     if (s_producers_ready) rev_get_status(&s->rs);       /* the R.E.V learner exists only after rev_init() */
     else { memset(&s->rs, 0, sizeof s->rs); s->rs.cal = 1.0f; }
+#if CONFIG_CARMIND_REV_AOL
+    aol_glue_info(&s->ai);                              /* word-sized reads, may be one window old */
+#endif
     mosaico_gauge_read(&s->gauge);
     mosaico_storage_read(&s->fat);
     s->now_ms = esp_timer_get_time() / 1000;
@@ -1043,7 +1084,7 @@ static lv_obj_t *grow(lv_obj_t *p) { lv_obj_t *g = flex_box(p, LV_FLEX_FLOW_ROW,
    spacer, on Drive the CPU and power figures, BT, Wi-Fi, battery icon and %. Row 2: the counter pill (hidden on Home and
    on Drive, where the SYSTEM card and row 1 show the same numbers). Nothing is placed by pixel offsets next to text. ---------- */
 extern const lv_image_dsc_t ocm_logo_28, ocm_logo_160;
-static lv_obj_t *s_sb, *sb_row1, *sb_time, *sb_dcpu, *sb_dpwr, *sb_bt, *sb_wifi, *sb_batt_i, *sb_batt, *sb_pill, *sb_grp[4], *sb_val[4],
+static lv_obj_t *s_sb, *sb_row1, *sb_time, *sb_dcpu, *sb_dpwr, *sb_bt, *sb_wifi, *sb_batt, *sb_name, *sb_pill, *sb_grp[4], *sb_val[4],
                 *s_banner, *s_banner_head, *s_banner_txt, *s_banner_open;
 enum { SB_HOME = 0, SB_DRIVE, SB_APP };
 static int s_sb_mode = -1;
@@ -1075,9 +1116,91 @@ static void banner_cb(lv_event_t *e)
             if (!strcmp(ui_app(i)->id, "health")) { ui_health_set_page(page); open_app(i); break; }
 }
 
+/* ---------- home bar: on every app page a pill sits at the bottom edge. Drag up from the edge and
+   it follows the finger; let go HB_GO_PX or more above the edge, or flick up faster than HB_FLICK_PX_PER_MS, and the
+   app closes to the launcher. Shorter, it springs back. It replaces the old swipe down anywhere on the page, which a
+   vertical list scroll could trigger by accident. The strip is HB_ZONE_H px tall and invisible: only the pill is drawn,
+   and while dragging only the pill's small area is redrawn (no page movement, so no full-screen glass repaint). ---------- */
+#define HB_ZONE_H           26
+#define HB_GO_PX            70
+#define HB_MAX_PX           150
+#define HB_FLICK_PX_PER_MS  0.6f
+static lv_obj_t *s_hb, *s_hb_pill;
+static int32_t s_hb_y0, s_hb_dy;
+static int64_t s_hb_t0;
+void ui_go_home(void);
+
+static void hb_pill_y(int32_t dy)
+{
+    lv_obj_set_style_translate_y(s_hb_pill, -dy, 0);
+    lv_obj_set_width(s_hb_pill, 120 + dy / 3);            /* it grows a little as it rises: the drag is felt */
+}
+
+static void hb_anim_cb(void *o, int32_t v) { (void)o; hb_pill_y(v); }
+
+static void hb_cb(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    if (c == LV_EVENT_PRESSED) {
+        lv_anim_delete(s_hb_pill, hb_anim_cb);
+        s_hb_y0 = p.y; s_hb_dy = 0; s_hb_t0 = esp_timer_get_time();
+        return;
+    }
+    if (c == LV_EVENT_PRESSING) {
+        int32_t dy = s_hb_y0 - p.y;
+        dy = dy < 0 ? 0 : dy > HB_MAX_PX ? HB_MAX_PX : dy;
+        if (dy != s_hb_dy) { s_hb_dy = dy; hb_pill_y(dy); }
+        return;
+    }
+    if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
+        float ms = (float)(esp_timer_get_time() - s_hb_t0) / 1000.0f;
+        bool flick = ms > 0 && (float)s_hb_dy / ms > HB_FLICK_PX_PER_MS && s_hb_dy > 20;
+        bool go = c == LV_EVENT_RELEASED && (s_hb_dy >= HB_GO_PX || flick);
+        int32_t from = s_hb_dy;
+        s_hb_dy = 0;
+        if (go) { hb_pill_y(0); ui_go_home(); return; }
+        if (ui_motion_ok() && from > 0) {                   /* spring back, cheap: only the pill moves */
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, s_hb_pill);
+            lv_anim_set_exec_cb(&a, hb_anim_cb);
+            lv_anim_set_values(&a, from, 0);
+            lv_anim_set_duration(&a, UI_DUR_FAST);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_anim_start(&a);
+        } else hb_pill_y(0);
+    }
+}
+
+static void build_home_bar(lv_obj_t *top)
+{
+    s_hb = lv_obj_create(top);
+    lv_obj_remove_style_all(s_hb);
+    lv_obj_set_size(s_hb, UI_W, HB_ZONE_H);
+    lv_obj_set_pos(s_hb, 0, UI_H - HB_ZONE_H);
+    lv_obj_add_flag(s_hb, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_hb, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_add_event_cb(s_hb, hb_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_hb, hb_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_hb, hb_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_hb, hb_cb, LV_EVENT_PRESS_LOST, NULL);
+    s_hb_pill = lv_obj_create(s_hb);
+    lv_obj_remove_style_all(s_hb_pill);
+    lv_obj_set_size(s_hb_pill, 120, 6);
+    lv_obj_align(s_hb_pill, LV_ALIGN_BOTTOM_MID, 0, -8);
+    lv_obj_set_style_radius(s_hb_pill, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(s_hb_pill, lv_color_hex(UI_MUTED), 0);
+    lv_obj_set_style_bg_opa(s_hb_pill, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(s_hb_pill, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_hb, LV_OBJ_FLAG_HIDDEN);           /* shown on app pages only (refresh_status_bar) */
+}
+
 static void build_status_bar(void)
 {
     lv_obj_t *top = lv_layer_top();
+    build_home_bar(top);
     s_sb = flex_box(top, LV_FLEX_FLOW_COLUMN, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, 6);
     lv_obj_set_pos(s_sb, 22, 12);
     lv_obj_set_size(s_sb, UI_W - 44, LV_SIZE_CONTENT);
@@ -1088,15 +1211,14 @@ static void build_status_bar(void)
     lv_obj_t *logo = lv_image_create(sb_row1);
     lv_image_set_src(logo, &ocm_logo_28);
     sb_time = ui_label(sb_row1, UI_THEME.f_title, UI_TEXT, "--:--");
+    sb_name = ui_label(sb_row1, UI_THEME.f_body, UI_MUTED, "OpenCarMind");   /* secondary text: the clock stays the focus */
+    lv_obj_set_style_pad_left(sb_name, 12, 0);
     grow(sb_row1);
     sb_dcpu = ui_label(sb_row1, UI_THEME.f_small, UI_THEME.sb_cpu, "");
     sb_dpwr = ui_label(sb_row1, UI_THEME.f_small, UI_THEME.section[SEC_AMBER], "");
     sb_bt = ui_label(sb_row1, UI_THEME.f_body, UI_MUTED, LV_SYMBOL_BLUETOOTH);
     sb_wifi = ui_label(sb_row1, UI_THEME.f_body, UI_MUTED, LV_SYMBOL_WIFI);
-    lv_obj_t *bat = flex_box(sb_row1, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, 6);
-    lv_obj_set_size(bat, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    sb_batt_i = ui_label(bat, UI_THEME.f_body, UI_GREEN, LV_SYMBOL_BATTERY_FULL);
-    sb_batt = ui_label(bat, UI_THEME.f_body, UI_TEXT, "");
+    sb_batt = ui_label(sb_row1, UI_THEME.f_body, UI_TEXT, "");   /* the percentage alone: the icon followed the gauge's own % */
     sb_pill = flex_box(s_sb, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, 0);
     lv_obj_set_size(sb_pill, LV_PCT(100), 26);
     lv_obj_set_style_radius(sb_pill, LV_RADIUS_CIRCLE, 0);
@@ -1167,7 +1289,16 @@ static void power_text(const ui_snap_t *s, char *b, size_t n, bool *measured)
 static void batt_text(const ui_snap_t *s, char *b, size_t n)
 {
     if (!s->gauge.ok) { snprintf(b, n, "--"); return; }
-    /* the BQ27220 still has its 3000 mAh design capacity (the cell is 65 mAh), so its % is meaningless: volts until it is set */
+#if CONFIG_OCM_BAT_EST
+    /* the board's own estimate (coulomb count on the 76 mAh nominal, OCV and full-charge anchors), the Health app's figure */
+    bat_est_out_t be;
+    if (bat_est_read(&be) && be.valid) {
+        float p = be.soc_pct < 0.0f ? 0.0f : be.soc_pct > 100.0f ? 100.0f : be.soc_pct;
+        snprintf(b, n, "%d%%", (int)lroundf(p));
+        return;
+    }
+#endif
+    /* the BQ27220 still has its 3000 mAh design capacity (the cell is 76 mAh), so its % is meaningless: volts until it is set */
     if (mosaico_gauge_uncalibrated(&s->gauge)) snprintf(b, n, "%.2f V", s->gauge.mv / 1000.0);
     else snprintf(b, n, "%d%%", s->gauge.soc);
 }
@@ -1203,7 +1334,10 @@ static void refresh_status_bar(const ui_snap_t *s)
         bool lt = s_light && mode == SB_HOME;
         ui_set_color(sb_time, lt ? 0x1C1C1E : UI_TEXT);
         ui_set_color(sb_batt, lt ? 0x1C1C1E : UI_TEXT);
+        ui_set_color(sb_name, lt ? 0x6E6E73 : UI_MUTED);
+        show(sb_name, mode != SB_DRIVE);                  /* Drive uses the space for CPU and power */
         show(sb_pill, mode == SB_APP);
+        show(s_hb, mode != SB_HOME);                      /* the home bar: every app page */
         show(sb_dcpu, mode == SB_DRIVE);
         show(sb_dpwr, mode == SB_DRIVE);
     }
@@ -1216,10 +1350,6 @@ static void refresh_status_bar(const ui_snap_t *s)
     char b[24];
     batt_text(s, b, sizeof b);
     ui_set_text(sb_batt, b);
-    int soc = s->gauge.ok ? s->gauge.soc : 0;
-    ui_set_text(sb_batt_i, !s->gauge.ok ? LV_SYMBOL_BATTERY_EMPTY : s->gauge.ma > 5 ? LV_SYMBOL_CHARGE : soc > 80 ? LV_SYMBOL_BATTERY_FULL
-                           : soc > 55 ? LV_SYMBOL_BATTERY_3 : soc > 30 ? LV_SYMBOL_BATTERY_2 : soc > 10 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY);
-    ui_set_color(sb_batt_i, !s->gauge.ok ? (lt ? 0x6E6E73 : UI_MUTED) : (lt ? 0x1E7B34 : UI_GREEN));
     int cpu = (st->cpu_pct[0] + st->cpu_pct[1] + 1) / 2;
     bool meas;
     power_text(s, b, sizeof b, &meas);
@@ -1329,12 +1459,21 @@ static void wall_task(void *arg)
 /* ---------- launcher (H): one tileview. Tile 0 = Home (smart card, dark clock tile, SYSTEM card, All apps, dots, End
    drive pill). Tiles 1..4 = the apps, four a page in a 2 x 2 grid of lifted cards ---------- */
 #define N_APP_PAGES 5                    /* at most: 4 apps a page; EdgeOS 2.1.0 has 17 apps (Health), so 5 pages */
-static lv_obj_t *s_tv, *s_tiles[1 + N_APP_PAGES];
+/* remodel: the Drive app is the main window (tile 0, where Home and the Function key land); the System page
+   (smart card, clock, SYSTEM card) is one swipe right of it; the app grid pages follow. Tiles 0 and 1 are live pages. */
+#define HOME_T  0                 /* the main screen: clock + the adaptive faults / drive-sessions card + SYSTEM */
+#define DRIVE_T 1                 /* window 2, one swipe right: the Drive app, live */
+#define APP_T0  2
+#define N_TILES (APP_T0 + N_APP_PAGES)
+static lv_obj_t *s_tv, *s_tiles[N_TILES];
+static int s_drive_app = -1;             /* registry index of "drive", rendered on tile 0 (never opened as an app) */
 static int s_ntiles, s_return_tile, s_npages = N_APP_PAGES;   /* s_npages: grid pages in use, (apps + 3) / 4 */
 static lv_obj_t *h_ctl, *h_lab, *h_tag, *h_val, *h_unit, *h_dot, *h_line, *h_ind[3], *h_noclock, *w_hand_h, *w_hand_m;
 static lv_obj_t *h_sub[4], *h_bar[3], *h_rv[4], *h_pw_note, *h_search, *h_pw_chart, *h_pw_area, *h_pw_dot, *h_card;
 static lv_chart_series_t *h_pw_ser, *h_pw_sera;
 static lv_obj_t *h_sys;                                  /* the SYSTEM card (swipe step e4: redrawn after a slide) */
+static lv_obj_t *h_clock_tile, *h_allapps, *s_hbake_img;   /* glass panels baked into the Home wallpaper (home_bake) */
+static bool s_hbake_ok;
 static int s_home_mode;
 static void open_app(int idx);
 static lv_obj_t *card_label(lv_obj_t *p, const char *t, uint32_t c);
@@ -1455,7 +1594,7 @@ static void card_tap_cb(lv_event_t *e)
 {
     (void)e;
     if (s_home_mode != 4) return;                          /* the faults state opens Faults */
-    for (int i = 0; i < ui_app_count(); i++) if (!strcmp(ui_app(i)->id, "faults")) { s_return_tile = 0; open_app(i); return; }
+    for (int i = 0; i < ui_app_count(); i++) if (!strcmp(ui_app(i)->id, "faults")) { s_return_tile = HOME_T; open_app(i); return; }
 }
 static lv_point_precise_t w_pts_h[2], w_pts_m[2];
 
@@ -1468,14 +1607,20 @@ static void icon_cb(lv_event_t *e)
 #endif
     open_app((int)(intptr_t)lv_event_get_user_data(e));
 }
-static void all_apps_cb(lv_event_t *e) { (void)e; if (s_ntiles > 1) lv_tileview_set_tile_by_index(s_tv, 1, 0, LV_ANIM_ON); }
+static void all_apps_cb(lv_event_t *e) { (void)e; if (s_ntiles > APP_T0) lv_tileview_set_tile_by_index(s_tv, APP_T0, 0, LV_ANIM_ON); }
 
+/* the grid order without Drive: Drive is the main window, so it is neither a grid tile nor an app-to-app swipe step
+   (its widgets live on tile 0 only; a second copy on the app screen would leave tile 0 with dangling pointers) */
 static int home_order(int *out)
 {
     ui_settings_t set;
     ui_settings_get(&set);
     int n = 0;
-    for (int i = 0; i < set.n; i++) out[n++] = set.order[i];
+    for (int i = 0; i < set.n; i++) {
+        int a = set.order[i];
+        if (a >= 0 && a < ui_app_count() && !strcmp(ui_app(a)->id, "drive")) continue;
+        out[n++] = a;
+    }
     return n;
 }
 
@@ -1509,6 +1654,11 @@ static void search_cb(lv_event_t *e) { (void)e; mosaico_board_request(MB_BLE_SEA
 
 static void build_home_tile(lv_obj_t *t)
 {
+    s_hbake_ok = false;
+    s_hbake_img = lv_image_create(t);                     /* under everything: the wallpaper with the glass baked in */
+    lv_obj_add_flag(s_hbake_img, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_hbake_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(s_hbake_img, 0, 0);
     /* 16 px text floor (OS2b): top row 152 px and 8 px gaps leave the SYSTEM card four 40 px rows */
     lv_obj_t *col = page_col(t, 56, 8);
     /* top row: smart card + clock tile */
@@ -1550,7 +1700,7 @@ static void build_home_tile(lv_obj_t *t)
     lv_obj_set_size(r, LV_SIZE_CONTENT, 4);
     for (int k = 0; k < 3; k++) h_ind[k] = ui_rect(r, 0, 0, k ? 4 : 16, 4, k ? HD : HT, LV_RADIUS_CIRCLE);
     /* dark clock tile: ring, amber bars, grey dots, light hands, amber centre */
-    lv_obj_t *ct = ui_rect(top, 0, 0, 152, 152, 0, 22);
+    lv_obj_t *ct = h_clock_tile = ui_rect(top, 0, 0, 152, 152, 0, 22);
     h_glass(ct, 22);
     lv_obj_t *face = ui_rect(ct, 12, 12, 128, 128, 0, LV_RADIUS_CIRCLE);
     lv_obj_set_style_bg_opa(face, LV_OPA_TRANSP, 0);
@@ -1643,11 +1793,71 @@ static void build_home_tile(lv_obj_t *t)
     lv_obj_set_size(aa, LV_SIZE_CONTENT, 44);
     lv_obj_set_style_pad_hor(aa, 14, 0);
     h_glass(aa, LV_RADIUS_CIRCLE);
+    h_allapps = aa;
     lv_obj_add_flag(aa, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(aa, all_apps_cb, LV_EVENT_CLICKED, NULL);
     ui_label(aa, UI_THEME.f_label, HT, LV_SYMBOL_LIST "  All apps");
-    page_dots(r, 0, s_ntiles);
+    page_dots(r, HOME_T, s_ntiles);
     h_ctl = ui_drive_pill(r, 0, 0, 188, 44);
+}
+
+/* ---------- baked glass: the four fixed glass panels of the System page (smart card, clock tile, SYSTEM
+   card, All apps) are blended into a copy of the wallpaper once, by LVGL's own renderer from the same h_glass styles, so
+   the pixels are the ones the live panels drew. The live panels are then transparent: redrawing a card is an opaque
+   RGB565 image copy (by PPA, ocm_lv_img565, when CONFIG_OCM_PPA_LVGL) plus its text, instead of an alpha blend of the
+   glass over the wallpaper per pixel. Search shows and hides with the card mode, so it stays live glass. Baked after
+   every launcher build and when the wallpaper is first ready; until then the panels draw their glass live. ---------- */
+static lv_draw_buf_t s_hbake;
+static uint8_t *s_hbake_mem;
+
+static void home_bake(void)
+{
+    lv_obj_t *const P[4] = {h_card, h_clock_tile, h_sys, h_allapps};
+    if (!s_wall_ready || !s_tiles[HOME_T] || !s_hbake_img) return;
+    for (int k = 0; k < 4; k++) if (!P[k]) return;
+    uint32_t stride = lv_draw_buf_width_to_stride(UI_W, LV_COLOR_FORMAT_RGB565);
+    if (!s_hbake_mem) {
+        s_hbake_mem = heap_caps_aligned_alloc(64, stride * UI_H, MALLOC_CAP_SPIRAM);
+        if (!s_hbake_mem) return;
+#if CONFIG_OCM_PPA_LVGL
+        ocm_ppa_region_add(s_hbake_mem, stride * UI_H);   /* the PPA may copy from the baked picture */
+#endif
+    }
+    int64_t t0 = esp_timer_get_time();
+    lv_obj_update_layout(s_home);
+    lv_area_t ta;
+    lv_obj_get_coords(s_tiles[HOME_T], &ta);
+    lv_obj_t *b = lv_obj_create(s_home);                  /* a throwaway copy: wallpaper + the four glass shapes */
+    lv_obj_remove_style_all(b);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_set_pos(b, 0, 0);
+    lv_obj_set_size(b, UI_W, UI_H);
+    lv_obj_t *w = lv_image_create(b);
+    lv_image_set_src(w, &s_wall_dsc2[s_light]);
+    lv_obj_set_pos(w, 0, 0);
+    for (int k = 0; k < 4; k++) {
+        lv_area_t a;
+        lv_obj_get_coords(P[k], &a);
+        lv_obj_t *g = lv_obj_create(b);
+        lv_obj_remove_style_all(g);
+        lv_obj_set_pos(g, a.x1 - ta.x1, a.y1 - ta.y1);
+        lv_obj_set_size(g, lv_area_get_width(&a), lv_area_get_height(&a));
+        h_glass(g, lv_obj_get_style_radius(P[k], 0));
+    }
+    lv_obj_update_layout(b);
+    lv_draw_buf_init(&s_hbake, UI_W, UI_H, LV_COLOR_FORMAT_RGB565, stride, s_hbake_mem, stride * UI_H);
+    bool ok = lv_snapshot_take_to_draw_buf(b, LV_COLOR_FORMAT_RGB565, &s_hbake) == LV_RESULT_OK;
+    lv_obj_delete(b);
+    if (!ok) return;
+    lv_image_set_src(s_hbake_img, NULL);                  /* same buffer, new pixels: drop any cached decode */
+    lv_image_set_src(s_hbake_img, &s_hbake);
+    lv_obj_remove_flag(s_hbake_img, LV_OBJ_FLAG_HIDDEN);
+    for (int k = 0; k < 4; k++) {
+        lv_obj_set_style_bg_opa(P[k], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_opa(P[k], LV_OPA_TRANSP, 0);
+    }
+    s_hbake_ok = true;
+    ESP_LOGI(TAG, "home glass baked (%s) in %lu ms", s_light ? "light" : "dark", (unsigned long)((esp_timer_get_time() - t0) / 1000));
 }
 
 static void refresh_clock(const ui_snap_t *s)
@@ -1827,7 +2037,7 @@ static void build_apps_page(lv_obj_t *t, int page, const int *apps, int n)
 {
     /* the default order (registry order, four a page): Drive AI Learning R.E.V | E.V Summary Live Fuel |
        Brakes Trip Engine Faults | Board Health Files Wi-Fi | Settings */
-    static const char *const TITLE[N_APP_PAGES] = {"DRIVE AND AI", "E.V AND CAR DATA", "TRIP AND FAULTS", "BOARD AND HEALTH", "SETTINGS"};
+    static const char *const TITLE[N_APP_PAGES] = {"LEARNING AND LIVE", "CAR AND SAFETY", "BOARD AND SETTINGS", "MORE APPS", "MORE APPS"};
     lv_obj_t *col = page_col(t, 56, 10);
     lv_obj_t *r = flex_box(col, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, 0);
     lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
@@ -1858,7 +2068,7 @@ static void build_apps_page(lv_obj_t *t, int page, const int *apps, int n)
 #if CONFIG_OCM_UI_PREFETCH
         lv_obj_add_event_cb(cell, pf_cell_pressing_cb, LV_EVENT_PRESSING, NULL);
 #endif
-        /* Tabler icon (A8, recoloured): dark = bright tile with a dark glyph, light = deeper tile with a white glyph */
+        /* Lucide icon (A8, recoloured): dark = bright tile with a dark glyph, light = deeper tile with a white glyph */
         lv_obj_t *ic;
         if (ui_app(app)->tile) {                          /* the app's own mark is the tile (98 px square, centred in the 100 px slot) */
             lv_obj_t *box = ic = flex_box(cell, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, 0);
@@ -1874,18 +2084,19 @@ static void build_apps_page(lv_obj_t *t, int page, const int *apps, int n)
             lv_obj_center(gl);
         }
 #if CONFIG_OCM_AI_SVC
-        if (!strcmp(ui_app(app)->id, "health")) health_dot_make(ic, 1 + page);
+        if (!strcmp(ui_app(app)->id, "health")) health_dot_make(ic, APP_T0 + page);
 #endif
         ui_label(cell, UI_THEME.f_status, HT, ui_app(app)->name);
     }
     lv_obj_t *dr = flex_box(col, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, 0);
     lv_obj_set_size(dr, LV_PCT(100), 10);
-    page_dots(dr, 1 + page, 1 + s_npages);
+    page_dots(dr, APP_T0 + page, s_ntiles);
 }
 
 static void slide_attach(void);
 static void build_launcher(void)
 {
+    if (s_drive_app >= 0 && ui_app(s_drive_app)->destroy) ui_app(s_drive_app)->destroy();   /* tile 0's Drive goes with the clean */
     lv_obj_clean(s_home);
 #if CONFIG_OCM_AI_SVC
     s_hdot = NULL;                                     /* build_apps_page makes it again */
@@ -1901,7 +2112,7 @@ static void build_launcher(void)
     s_npages = (n + 3) / 4;
     if (s_npages < 1) s_npages = 1;
     if (s_npages > N_APP_PAGES) s_npages = N_APP_PAGES;
-    s_ntiles = 1 + s_npages;
+    s_ntiles = APP_T0 + s_npages;
 #if CONFIG_OCM_UI_METRICS
     s_nicons = 0;
 #endif
@@ -1913,11 +2124,21 @@ static void build_launcher(void)
         s_tiles[t] = lv_tileview_add_tile(s_tv, (uint8_t)t, 0, (t > 0 ? LV_DIR_LEFT : 0) | (t < s_ntiles - 1 ? LV_DIR_RIGHT : 0));
         lv_obj_remove_flag(s_tiles[t], LV_OBJ_FLAG_SCROLLABLE);
     }
-    build_home_tile(s_tiles[0]);
-    for (int p = 0; p < s_npages; p++) build_apps_page(s_tiles[1 + p], p, shown + p * 4, n - p * 4 > 0 ? n - p * 4 : 0);
+    s_drive_app = -1;
+    for (int i = 0; i < ui_app_count(); i++) if (!strcmp(ui_app(i)->id, "drive")) s_drive_app = i;
+    if (s_drive_app >= 0) {                              /* the main window: the Drive app's own page, live on tile 0 */
+        s_back_off = true;
+        ui_app(s_drive_app)->create(s_tiles[DRIVE_T]);
+        s_back_off = false;
+        take_snapshot();
+        ui_app(s_drive_app)->update(&s_snap);
+    }
+    build_home_tile(s_tiles[HOME_T]);                   /* System: smart card, clock, SYSTEM card */
+    for (int p = 0; p < s_npages; p++) build_apps_page(s_tiles[APP_T0 + p], p, shown + p * 4, n - p * 4 > 0 ? n - p * 4 : 0);
     if (s_return_tile >= s_ntiles) s_return_tile = 0;
     lv_tileview_set_tile_by_index(s_tv, (uint32_t)s_return_tile, 0, LV_ANIM_OFF);
     slide_attach();
+    home_bake();
 }
 
 /* ---------- snapshot sliding (swipe step a): while the tileview scrolls, each page is one cached RGB565 picture of the
@@ -1926,10 +2147,10 @@ static void build_launcher(void)
    one per UI tick. Home changes every second, so its picture is retaken when a slide starts. ---------- */
 #define UI_SNAP_SLIDE 1
 #if UI_SNAP_SLIDE
-static lv_draw_buf_t s_tsnap[1 + N_APP_PAGES];
-static uint8_t *s_tsnap_mem[1 + N_APP_PAGES];
-static bool s_tsnap_ok[1 + N_APP_PAGES], s_sliding;
-static lv_obj_t *s_tsnap_img[1 + N_APP_PAGES], *s_tile_wall[1 + N_APP_PAGES];
+static lv_draw_buf_t s_tsnap[N_TILES];
+static uint8_t *s_tsnap_mem[N_TILES];
+static bool s_tsnap_ok[N_TILES], s_sliding;
+static lv_obj_t *s_tsnap_img[N_TILES], *s_tile_wall[N_TILES];
 
 /* ---------- swipe step e: direct panel blit. While the tileview slides LVGL draws nothing (invalidation off); each
    scroll position is composed from two byte-swapped page pictures into one of two PSRAM frames (row memcpy), written
@@ -1939,7 +2160,7 @@ static lv_obj_t *s_tsnap_img[1 + N_APP_PAGES], *s_tile_wall[1 + N_APP_PAGES];
 #define BLIT_Y0 48
 #define BLIT_ROWS (UI_H - BLIT_Y0)
 #if UI_BLIT_SLIDE
-static uint16_t *s_tblit[1 + N_APP_PAGES], *s_bfb[2];
+static uint16_t *s_tblit[N_TILES], *s_bfb[2];
 static int s_bfi;
 static uint32_t s_bl_n, s_bl_comp_us, s_bl_send_us, s_bl_comp_max, s_bl_send_max;   /* blit cost split, for the swipe line */
 static bool s_blit_on;
@@ -2006,10 +2227,14 @@ static void blit_frame(int32_t x)
 }
 #endif
 
-static int64_t s_home_snap_us;                           /* when the Home picture was taken */
+#define HOME_PIC_EVERY_US 30000000
+#define HOME_PIC_STALE_US 45000000
+#define HOME_PIC_IDLE_MS  3000
+static int64_t s_home_snap_us, s_drive_snap_us;         /* when the System and Drive pictures (the live tiles) were taken */
 static bool tile_snap(int i)
 {
-    if (i == 0) s_home_snap_us = esp_timer_get_time();
+    if (i == HOME_T) s_home_snap_us = esp_timer_get_time();
+    if (i == DRIVE_T) s_drive_snap_us = esp_timer_get_time();
     if (!s_wall_ready || !s_tiles[i]) return false;
     uint32_t stride = lv_draw_buf_width_to_stride(UI_W, LV_COLOR_FORMAT_RGB565);
     if (!s_tsnap_mem[i]) {
@@ -2021,15 +2246,17 @@ static bool tile_snap(int i)
     }
     lv_draw_buf_init(&s_tsnap[i], UI_W, UI_H, LV_COLOR_FORMAT_RGB565, stride, s_tsnap_mem[i], stride * UI_H);
     int64_t t0 = esp_timer_get_time();
-    lv_image_set_src(s_tile_wall[i], &s_wall_dsc2[s_light]);
-    lv_obj_remove_flag(s_tile_wall[i], LV_OBJ_FLAG_HIDDEN);   /* the page's own copy of the wallpaper is the picture's background */
+    if (!(i == HOME_T && s_hbake_ok)) {                   /* Home's baked wallpaper is already its background */
+        lv_image_set_src(s_tile_wall[i], &s_wall_dsc2[s_light]);
+        lv_obj_remove_flag(s_tile_wall[i], LV_OBJ_FLAG_HIDDEN);   /* the page's own copy of the wallpaper is the picture's background */
+    }
     lv_obj_add_flag(s_tsnap_img[i], LV_OBJ_FLAG_HIDDEN);
     lv_result_t r = lv_snapshot_take_to_draw_buf(s_tiles[i], LV_COLOR_FORMAT_RGB565, &s_tsnap[i]);
     lv_obj_add_flag(s_tile_wall[i], LV_OBJ_FLAG_HIDDEN);
     s_tsnap_us = (uint32_t)(esp_timer_get_time() - t0);
     s_tsnap_ok[i] = r == LV_RESULT_OK;
 #if CONFIG_OCM_SWIPE_INTENT
-    if (i == 0 && s_tsnap_ok[0]) s_home_pic_gen = s_home_gen;
+    if (i == HOME_T && s_tsnap_ok[HOME_T]) s_home_pic_gen = s_home_gen;
 #endif
     if (s_tsnap_ok[i]) lv_image_set_src(s_tsnap_img[i], &s_tsnap[i]);
 #if UI_BLIT_SLIDE
@@ -2066,7 +2293,9 @@ static void tv_scroll_cb(lv_event_t *e)
     if (lv_event_get_code(e) == LV_EVENT_SCROLL_BEGIN) pf_act(upf_scroll_begin(&s_pf));   /* the press became a swipe */
 #endif
     if (lv_event_get_code(e) != LV_EVENT_SCROLL_BEGIN || s_sliding) return;
-    if (!s_tsnap_ok[0] || esp_timer_get_time() - s_home_snap_us > 10000000) s_tsnap_ok[0] = false;   /* e4: a picture up to 10 s old is fine (home_pic_cb renews it after 5 s) */
+    /* e4: a live tile's picture up to HOME_PIC_STALE_US old is fine (home_pic_cb renews the one at rest, at most every 30 s) */
+    if (!s_tsnap_ok[HOME_T] || esp_timer_get_time() - s_home_snap_us > HOME_PIC_STALE_US) s_tsnap_ok[HOME_T] = false;
+    if (!s_tsnap_ok[DRIVE_T] || esp_timer_get_time() - s_drive_snap_us > HOME_PIC_STALE_US) s_tsnap_ok[DRIVE_T] = false;
     for (int i = 0; i < s_ntiles; i++) if (!s_tsnap_ok[i] && !tile_snap(i)) return;   /* no picture: slide live */
 #if UI_BLIT_SLIDE
     if (blit_ready()) {
@@ -2093,10 +2322,11 @@ static void slide_tick(void)
         /* e4: the panel already shows the page's picture. Redraw only the status bar and, on Home, the two cards whose
            values may have changed while invalidation was off. */
         lv_obj_invalidate(s_sb);
-        if (lv_obj_get_scroll_x(s_tv) / UI_W == 0 && !SI_HOME_PIC_CURRENT()) {   /* smart swipe: a current picture needs no redraw */
+        if (lv_obj_get_scroll_x(s_tv) / UI_W == HOME_T && !SI_HOME_PIC_CURRENT()) {   /* smart swipe: a current picture needs no redraw */
             if (h_card) lv_obj_invalidate(h_card);
             if (h_sys) lv_obj_invalidate(h_sys);
         }
+        if (lv_obj_get_scroll_x(s_tv) / UI_W == DRIVE_T) lv_obj_invalidate(s_tiles[DRIVE_T]);   /* Drive's values moved during the slide */
     }
 #endif
     if (s_sliding && !moving) slide_set(false);
@@ -2104,10 +2334,11 @@ static void slide_tick(void)
        app costs no picture work there (measured before S1: 4-5 pictures of 40-195 ms each right after a tap) */
     if (!s_sliding && !moving && s_cur < 0 && lv_screen_active() == s_home) {
         /* fill missing pictures one per tick; Home once too, so the first slide after boot does not pay for the buffers */
-        static bool home_warm;
+        static bool home_warm, drive_warm;
         int todo = -1;
-        for (int i = 1; i < s_ntiles && todo < 0; i++) if (!s_tsnap_ok[i]) todo = i;
-        if (todo < 0 && !home_warm && s_wall_ready) { todo = 0; home_warm = true; }
+        for (int i = APP_T0; i < s_ntiles && todo < 0; i++) if (!s_tsnap_ok[i]) todo = i;
+        if (todo < 0 && !home_warm && s_wall_ready) { todo = HOME_T; home_warm = true; }
+        else if (todo < 0 && !drive_warm && s_wall_ready) { todo = DRIVE_T; drive_warm = true; }
         if (todo >= 0) tile_snap(todo);
 #if UI_BLIT_SLIDE
         else { static bool frames_warm; if (!frames_warm) frames_warm = blit_ready(); }
@@ -2115,15 +2346,33 @@ static void slide_tick(void)
     }
 }
 
-/* e4: keep the Home picture at most 5 s old while Home rests, on its own LVGL timer (not the "ui" sched job), so a slide
-   from Home starts at once instead of after a 120 ms picture */
+/* e4: keep a picture of the live tile we rest on (Home or Drive) so a slide starts at once instead of after a 120 ms
+   picture. Taking it every 5 s blocked the LVGL task for 120 to 185 ms each time (board log "render: worst"
+   on an idle Home), outside the "ui" job, so the monitor never saw it. Now it is a soft real-time
+   background job of its own ("tile_pic" in REV-STATUS): at most every HOME_PIC_EVERY_US, only after HOME_PIC_IDLE_MS
+   without a touch (a finger down means a slide may start), and never while the OS degradation ladder slows the UI. A
+   picture up to HOME_PIC_STALE_US old is still used for a slide; it is shown only for the 300 ms the slide lasts. */
 static void home_pic_cb(lv_timer_t *t)
 {
     (void)t;
-    if (!s_tv || s_sliding || !s_wall_ready || lv_screen_active() != s_home) return;
+    static sched_job_t job = -1;
+    if (job < 0) {
+        job = sched_register("tile_pic", HOME_PIC_EVERY_US / 1000, 250, false);
+        sched_set_stall_ms(job, 24u * 3600u * 1000u);    /* it rests while an app is open: not a stall */
+    }
+    if (!s_tv || s_sliding || !s_wall_ready || lv_screen_active() != s_home || s_ui_slow) return;
+    if (lv_display_get_inactive_time(NULL) < HOME_PIC_IDLE_MS) return;
     lv_indev_t *id = lv_indev_get_next(NULL);
-    if (lv_anim_get(s_tv, NULL) || (id && lv_indev_get_scroll_obj(id) == s_tv) || lv_obj_get_scroll_x(s_tv) != 0) return;
-    if (esp_timer_get_time() - s_home_snap_us >= 5000000) tile_snap(0);
+    int32_t sx = lv_obj_get_scroll_x(s_tv);
+    if (lv_anim_get(s_tv, NULL) || (id && lv_indev_get_scroll_obj(id) == s_tv) || sx % UI_W) return;
+    int at = (int)(sx / UI_W);                            /* renew the picture of the live tile we rest on */
+    int64_t now = esp_timer_get_time();
+    int i = at == HOME_T && now - s_home_snap_us >= HOME_PIC_EVERY_US ? HOME_T
+          : at == DRIVE_T && now - s_drive_snap_us >= HOME_PIC_EVERY_US ? DRIVE_T : -1;
+    if (i < 0) return;
+    sched_begin(job);
+    tile_snap(i);
+    sched_end(job);
 }
 
 static void slide_attach(void)
@@ -2182,7 +2431,7 @@ static portMUX_TYPE s_si_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t si_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 /* page i's slide picture shows what the live page would (apps pages are static; Home changes with its content) */
-static bool si_fresh(int i) { return i >= 0 && i < s_ntiles && s_tsnap_ok[i] && (i != 0 || s_home_pic_gen == s_home_gen); }
+static bool si_fresh(int i) { return i >= 0 && i < s_ntiles && s_tsnap_ok[i] && (i != HOME_T || s_home_pic_gen == s_home_gen); }
 
 static uint8_t si_fresh_mask(void)
 {
@@ -2316,13 +2565,15 @@ static void si_warm_tick(void)
     if (!s_si_on || !s_tv || s_si_gest || s_sliding || !si_warm(&s_si) || s_um.k[UM_SWIPE].v.state != UM_KEEP || s_cur >= 0 ||
         lv_screen_active() != s_home) return;
     int32_t sx = lv_obj_get_scroll_x(s_tv);
-    if (sx % UI_W || sx == 0 || lv_anim_get(s_tv, NULL) || lv_display_get_inactive_time(s_disp) < 700 || si_fresh(0)) return;
-    if (si_hint_page(&s_si, (uint8_t)(sx / UI_W), &pct) != 0 || pct < 40) return;
-    if (tile_snap(0)) s_si_warm++;
+    if (sx % UI_W || sx == HOME_T * UI_W || lv_anim_get(s_tv, NULL) || lv_display_get_inactive_time(s_disp) < 700 || si_fresh(HOME_T)) return;
+    if (si_hint_page(&s_si, (uint8_t)(sx / UI_W), &pct) != HOME_T || pct < 40) return;
+    if (tile_snap(HOME_T)) s_si_warm++;
 }
 
+static void um_snap_end_cb(lv_event_t *e);
 static void si_attach(lv_obj_t *tv)
 {
+    lv_obj_add_event_cb(tv, um_snap_end_cb, LV_EVENT_SCROLL_END, NULL);   /* swipe phases (ui_metrics_report) */
     lv_obj_add_event_cb(tv, si_throw_cb, LV_EVENT_SCROLL_THROW_BEGIN, NULL);
     lv_obj_add_event_cb(tv, si_scroll_end_cb, LV_EVENT_SCROLL_END, NULL);
     if (s_si_on && (s_si_gest || s_si_lifted || s_si_wait >= 0)) si_abort(&s_si);
@@ -2381,9 +2632,45 @@ static struct {
     uint8_t cls, arm, page0, fresh;
     int8_t si_dest;
     uint16_t target;
-    uint32_t t_press, t_down, t_lift;
+    uint32_t t_press, t_down, t_lift, t_snap_end;
     lv_obj_t *obj;
 } s_ue;
+
+/* Touch ledger: every press ends as one of measured (a classed event, ui_metrics), worked but unmeasured
+   (a click on something the classes do not cover: Home card, Search, All apps, the power row), no click (an app,
+   Back or other clickable object pressed but never clicked: the finger slid off or LVGL took it as a gesture) or dead
+   (nothing tappable under the finger). Dead taps keep a 60 px grid per screen, so a target that is too small or
+   placed off its drawn shape shows up as a hot cell. Counts only, never kept across a reboot. */
+static uint32_t um_now(void);
+/* swipe phases: lift -> the snap animation's end ("snap"), then -> settled ("tail": the redraw after the slide) */
+static uint32_t s_sw_n, s_sw_snap_sum, s_sw_tail_sum, s_sw_snap_max, s_sw_tail_max;
+static void um_snap_end_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_ue.waiting && s_ue.cls == UM_SWIPE && !s_ue.t_snap_end && s_tv && !lv_anim_get(s_tv, NULL)) s_ue.t_snap_end = um_now();
+}
+#define TL_SCR_MAX 24
+static struct { uint32_t presses, measured, unmeasured_ok, no_click, dead; } s_tl;
+EXT_RAM_BSS_ATTR static uint16_t s_tl_dead[TL_SCR_MAX][64];
+static struct { bool on; lv_obj_t *obj; int16_t x, y; int8_t scr; } s_tlp;   /* the last unclassed tap, until resolved */
+static int16_t s_press_x, s_press_y, s_move_max;
+static uint32_t s_press_ms, s_dur_ms;
+static void tl_resolve(void)
+{
+    if (!s_tlp.on) return;
+    s_tlp.on = false;
+    lv_obj_t *o = s_tlp.obj;
+    bool nothing = !o || !lv_obj_get_parent(o) || o == s_tv || !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) ||
+                   lv_obj_check_type(o, &lv_tileview_tile_class);
+    if (!nothing) { s_tl.no_click++; return; }
+    s_tl.dead++;
+    int cx = s_tlp.x / 60, cy = s_tlp.y / 60;
+    if (cx < 0) cx = 0;
+    if (cx > 7) cx = 7;
+    if (cy < 0) cy = 0;
+    if (cy > 7) cy = 7;
+    if (s_tlp.scr >= 0 && s_tlp.scr < TL_SCR_MAX && s_tl_dead[s_tlp.scr][cy * 8 + cx] < UINT16_MAX) s_tl_dead[s_tlp.scr][cy * 8 + cx]++;
+}
 
 static uint32_t um_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -2441,6 +2728,14 @@ static void um_touch(lv_indev_t *indev, bool pressed)
             pf_act(upf_settle(&s_pf));                   /* a new touch: nothing stays built from the last one */
             pd_run();
 #endif
+            tl_resolve();                                /* the last unclassed tap got no click: settle it */
+            s_tl.presses++;
+            {
+                lv_point_t pt = { 0, 0 };
+                lv_indev_get_point(indev, &pt);
+                s_press_x = (int16_t)pt.x; s_press_y = (int16_t)pt.y;
+                s_move_max = 0; s_press_ms = now;
+            }
             memset(&s_ue, 0, sizeof s_ue);
             s_ue.down = true;
             s_ue.t_press = now;
@@ -2448,10 +2743,18 @@ static void um_touch(lv_indev_t *indev, bool pressed)
             s_ue.si_dest = -1;
         }
         s_ue.t_down = now;
+        {
+            lv_point_t pt = { 0, 0 };
+            lv_indev_get_point(indev, &pt);
+            int dx = pt.x - s_press_x, dy = pt.y - s_press_y;
+            int m = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+            if (m > s_move_max) s_move_max = (int16_t)m;
+        }
         return;
     }
     if (!s_ue.down) return;
     s_ue.down = false;
+    s_dur_ms = now - s_press_ms;
     s_ue.t_lift = now < s_ue.t_down + UM_READ_MS ? now : s_ue.t_down + UM_READ_MS;   /* see ui_metrics.h, "lift" */
     lv_obj_t *so = lv_indev_get_scroll_obj(indev);
     if (so && so == s_tv) {
@@ -2471,7 +2774,11 @@ static void um_touch(lv_indev_t *indev, bool pressed)
         s_ue.target = um_obj_id(so);
         s_ue.arm = um_arm(&s_um, UM_LIST);
     }
-    if (s_ue.cls == UM_NONE) return;
+    if (s_ue.cls == UM_NONE) {                           /* not a measured class: the ledger decides at the click or the next press */
+        s_tlp.on = true; s_tlp.obj = s_ue.obj; s_tlp.x = s_press_x; s_tlp.y = s_press_y;
+        s_tlp.scr = (int8_t)(s_cur < 0 ? 0 : s_cur + 1);
+        return;
+    }
     um_wait_start();
 }
 
@@ -2480,7 +2787,13 @@ static void um_indev_cb(lv_event_t *e)
 {
     lv_obj_t *o = (lv_obj_t *)lv_event_get_param(e);
     if (!s_um_on || !o) return;
-    if (lv_event_get_code(e) == LV_EVENT_CLICKED) { if (o == s_ue.obj) s_ue.clicked = true; return; }
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        if (s_tlp.on && o == s_tlp.obj) {
+            s_tlp.on = false; s_tl.unmeasured_ok++;
+        }
+        if (o == s_ue.obj) s_ue.clicked = true;
+        return;
+    }
     if (!s_ue.down) return;
     lv_obj_t *scr = lv_obj_get_screen(o);
     s_ue.obj = o;
@@ -2537,11 +2850,21 @@ static void um_finish(uint32_t lat, uint8_t why)
     pf_act(upf_settle(&s_pf));                           /* built but no click: thrown away */
     pd_run();                                            /* the app left by a prefetched Back is torn down now */
 #endif
-    if ((c == UM_APP || c == UM_BACK) && !s_ue.clicked) { s_um_cancelled++; um_dropped(&s_um, c); return; }
+    if ((c == UM_APP || c == UM_BACK) && !s_ue.clicked) {
+        s_um_cancelled++; s_tl.no_click++; um_dropped(&s_um, c);
+        return;
+    }
+    s_tl.measured++;
     if (c == UM_SWIPE && s_tv) {
         int fin = (int)(lv_obj_get_scroll_x(s_tv) / UI_W);
         s_ue.target = (uint16_t)((s_ue.page0 << 8) | (fin & 0xFF));
         ready = s_ue.si_dest >= 0 && s_ue.si_dest == fin && ((s_ue.fresh >> fin) & 1u);
+    }
+    if (c == UM_SWIPE && s_ue.t_snap_end && !(why & UM_F_INTERRUPTED) && s_ue.t_snap_end >= s_ue.t_lift) {
+        uint32_t snap = s_ue.t_snap_end - s_ue.t_lift, tail = lat > snap ? lat - snap : 0;
+        s_sw_n++; s_sw_snap_sum += snap; s_sw_tail_sum += tail;
+        if (snap > s_sw_snap_max) s_sw_snap_max = snap;
+        if (tail > s_sw_tail_max) s_sw_tail_max = tail;
     }
     uint32_t cr = esp_cpu_get_cycle_count();
     um_record(&s_um, c, s_ue.arm, lat, ready, why);      /* the module's per-event work */
@@ -2772,7 +3095,7 @@ void ui_go_home(void)
     refresh_home(&s_snap);
 }
 
-static void go_home_tile(void) { s_return_tile = 0; ui_go_home(); }
+static void go_home_tile(void) { s_return_tile = HOME_T; ui_go_home(); }
 
 static void step_app(int dir)
 {
@@ -2789,7 +3112,7 @@ static void gesture_cb(lv_event_t *e)
     lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
     if (d == LV_DIR_LEFT) step_app(+1);
     else if (d == LV_DIR_RIGHT) step_app(-1);
-    else if (d == LV_DIR_BOTTOM) ui_go_home();
+    /* swipe down anywhere no longer goes home: the home bar at the bottom edge does (build_home_bar) */
 }
 
 
@@ -2922,7 +3245,7 @@ static void health_dot_tick(void)
         lv_obj_set_style_bg_color(s_hdot, lv_color_hex(sev >= HS_ACT ? UI_THEME.bad : UI_THEME.warn), 0);
         lv_obj_remove_flag(s_hdot, LV_OBJ_FLAG_HIDDEN);
     } else lv_obj_add_flag(s_hdot, LV_OBJ_FLAG_HIDDEN);
-    if (s_hdot_tile > 0 && s_hdot_tile < 1 + N_APP_PAGES) s_tsnap_ok[s_hdot_tile] = false;   /* retaken on the next launcher visit */
+    if (s_hdot_tile >= APP_T0 && s_hdot_tile < N_TILES) s_tsnap_ok[s_hdot_tile] = false;   /* retaken on the next launcher visit */
 }
 #endif
 
@@ -2953,6 +3276,7 @@ static void tick_cb(lv_timer_t *t)
     esp_task_wdt_reset();                                 /* the LVGL task is watched: a hang becomes a reset with a core dump */
     if (s_wall_ready && s_wall_img && lv_image_get_src(s_wall_img) != &s_wall_dsc2[s_light]) {
         lv_image_set_src(s_wall_img, &s_wall_dsc2[s_light]);
+        if (!s_hbake_ok) home_bake();
         ESP_LOGI(TAG, "wallpapers ready: dark and light computed in %lu ms (PSRAM %u KB)", (unsigned long)s_wall_ms, (unsigned)(2 * UI_W * UI_H * 2 / 1024));
     }
     if (s_splash && ((s_wall_ready && t0 / 1000 > s_splash_until - 1000) || t0 / 1000 > s_splash_until)) {
@@ -2983,6 +3307,7 @@ static void tick_cb(lv_timer_t *t)
             if ((q ^ s_os_req) & OS_UI_SLOW) lv_timer_set_period(lv_display_get_refr_timer(s_disp), q & OS_UI_SLOW ? 33 : CONFIG_LV_DEF_REFR_PERIOD);
             s_os_req = q;
         }
+        s_ui_slow = (q & OS_UI_SLOW) != 0;                 /* motion yields to the ladder (ui_motion_ok) */
     }
     if (s_req_bright >= 0) {                              /* at most one brightness command per tick (50 ms) */
         if (s_panel_on) { esp_lcd_panel_co5300_set_brightness(s_panel, (uint8_t)s_req_bright); s_bright_cmds++; }
@@ -3019,6 +3344,14 @@ static void tick_cb(lv_timer_t *t)
             if (now - s_last_snap_ms >= 200) take_snapshot();
             ui_app(s_cur)->update(&s_snap);
             s_last_app_ms = now;
+        }
+        /* the main window: Drive on tile 0 updates at its own period while the launcher rests on it */
+        static int64_t s_last_drive_ms;
+        if (s_cur < 0 && s_drive_app >= 0 && s_tv && !s_sliding && lv_screen_active() == s_home &&
+            lv_obj_get_scroll_x(s_tv) == DRIVE_T * UI_W && now - s_last_drive_ms >= ui_app(s_drive_app)->period_ms) {
+            if (now - s_last_snap_ms >= 200) take_snapshot();
+            ui_app(s_drive_app)->update(&s_snap);
+            s_last_drive_ms = now;
         }
     }
 
@@ -3379,7 +3712,8 @@ esp_err_t display_init(void)
     esp_lcd_panel_co5300_set_brightness(s_panel, s_set.brightness);
     s_panel_on = true;
     lvgl_port_unlock();
-    ESP_LOGI(TAG, "dashboard up: launcher (home + %d grid page%s), %d apps, 480x480 CO5300", s_ntiles - 1, s_ntiles == 2 ? "" : "s", ui_app_count());
+    ESP_LOGI(TAG, "dashboard up: launcher (System main + Drive + %d grid page%s), %d apps, 480x480 CO5300", s_ntiles - APP_T0,
+             s_ntiles - APP_T0 == 1 ? "" : "s", ui_app_count());
     return ESP_OK;
 }
 
@@ -3389,3 +3723,74 @@ void display_sleep(void) { s_req_off = true; }
 int  display_current_page(void) { return s_cur + 1; }
 void display_set_backlight(uint8_t pct) { if (pct == 0) s_req_off = true; else { s_req_bright = pct; s_req_wake = true; } }
 void display_fade_off(int ms) { s_req_off = true; vTaskDelay(pdMS_TO_TICKS(ms > 100 ? ms : 100)); }
+
+/* Read-only report of the Smart UI metrics for the USB door's UI-METRICS: per class the gate's line and,
+   per arm, n / p50 / p95 / ready from the lift-to-settled histograms, then Smart swipe's learner counters. Numbers are
+   read word by word while the LVGL task may update them; a report is a snapshot, not a transaction. */
+void ui_metrics_report(void (*emit)(const char *line))
+{
+    char l[160];
+#if CONFIG_OCM_UI_METRICS
+    for (int c = 0; c < UM_NCLASS; c++) {
+        char g[100];
+        um_line(&s_um, (uint8_t)c, g, sizeof g);
+        snprintf(l, sizeof l, "D um %s", g);
+        emit(l);
+        for (int a = 0; a < 2; a++) {
+            um_stats_t st;
+            um_stats(&s_um, (uint8_t)c, (uint8_t)a, &st);
+            snprintf(l, sizeof l, "D um cls=%s arm=A%d n=%u p50=%u p95=%u ready_pm=%u", um_class_name((uint8_t)c), a,
+                     st.n, st.p50, st.p95, st.ready_pm);
+            emit(l);
+        }
+        const um_cls_t *k = &s_um.k[c];
+        snprintf(l, sizeof l, "D um cls=%s total=%lu timeouts=%lu dropped=%lu interrupted=%lu", um_class_name((uint8_t)c),
+                 (unsigned long)k->total, (unsigned long)k->timeouts, (unsigned long)k->dropped, (unsigned long)k->interrupted);
+        emit(l);
+    }
+    snprintf(l, sizeof l, "D swipe_phase n=%lu snap_mean_ms=%lu snap_max_ms=%lu tail_mean_ms=%lu tail_max_ms=%lu",
+             (unsigned long)s_sw_n, (unsigned long)(s_sw_n ? s_sw_snap_sum / s_sw_n : 0), (unsigned long)s_sw_snap_max,
+             (unsigned long)(s_sw_n ? s_sw_tail_sum / s_sw_n : 0), (unsigned long)s_sw_tail_max);
+    emit(l);
+    tl_resolve();
+    snprintf(l, sizeof l, "D touch presses=%lu measured=%lu unmeasured_ok=%lu no_click=%lu dead=%lu read_errors=%lu",
+             (unsigned long)s_tl.presses, (unsigned long)s_tl.measured, (unsigned long)s_tl.unmeasured_ok,
+             (unsigned long)s_tl.no_click, (unsigned long)s_tl.dead, (unsigned long)mosaico_touch_errors());
+    emit(l);
+    for (int s = 0; s < TL_SCR_MAX; s++)
+        for (int cell = 0; cell < 64; cell++)
+            if (s_tl_dead[s][cell]) {
+                const char *name = s == 0 ? "home" : (s - 1 < ui_app_count() ? ui_app(s - 1)->id : "?");
+                snprintf(l, sizeof l, "D dead scr=%s x=%d-%d y=%d-%d n=%u", name, (cell % 8) * 60, (cell % 8) * 60 + 59,
+                         (cell / 8) * 60, (cell / 8) * 60 + 59, s_tl_dead[s][cell]);
+                emit(l);
+            }
+#else
+    emit("D um off (CONFIG_OCM_UI_METRICS n)");
+#endif
+#if CONFIG_OCM_SWIPE_INTENT
+    si_metrics_t m;
+    si_metrics_get(&s_si, &m);
+    snprintf(l, sizeof l, "D si acc_pm=%u updates=%lu resets=%u early_snaps=%lu warm_pictures=%lu worst_cyc_predict=%lu "
+             "worst_cyc_settle=%lu", m.acc_pm, (unsigned long)m.updates, m.resets, (unsigned long)s_si_early,
+             (unsigned long)s_si_warm, (unsigned long)s_si_cyc_move, (unsigned long)s_si_cyc_settle);
+    emit(l);
+#endif
+}
+
+/* the smart-swipe ELM for the AI page (LVGL task, as the learner itself): how often its 40 ms guess is right, how many
+   swipes it learned from, and the OS gate's verdict on it. False when the learner is not built. */
+bool ui_elm_info(uint16_t *acc_pm, uint32_t *updates, uint8_t *gate)
+{
+#if CONFIG_OCM_SWIPE_INTENT && UI_SNAP_SLIDE && UI_BLIT_SLIDE
+    si_metrics_t m;
+    si_metrics_get(&s_si, &m);
+    *acc_pm = m.acc_pm;
+    *updates = m.updates;
+    *gate = s_um.k[UM_SWIPE].v.state;
+    return true;
+#else
+    (void)acc_pm; (void)updates; (void)gate;
+    return false;
+#endif
+}

@@ -20,7 +20,7 @@ CONFIG_LV_FONT_MONTSERRAT_20=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
 CONFIG_LV_FONT_MONTSERRAT_32=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
-# 2026-11-20, the Astryx type steps on Drive: 26 (titles, tile values, the class) and 34 (RPM), each step >= 1.25x
+# the Astryx type steps on Drive: 26 (titles, tile values, the class) and 34 (RPM), each step >= 1.25x
 CONFIG_LV_FONT_MONTSERRAT_26=y
 CONFIG_LV_FONT_MONTSERRAT_34=y
 CONFIG_LV_USE_CUSTOM_MALLOC=y
@@ -64,5 +64,5 @@ CONFIG_LV_DRAW_SW_ASM_CUSTOM_INCLUDE="ocm_lv_blend_hook.h"
 # REV-SeOL: Edge-SeOL on R.E.V in the car (main/rev_aol.c), as on the S3 car board
 CONFIG_CARMIND_REV_AOL=y
 
-# Wi-Fi privacy (2026-11-20): answer no pings and send no ICMP errors; Wi-Fi is for the clock only
+# Wi-Fi privacy: answer no pings and send no ICMP errors; Wi-Fi is for the clock only
 # CONFIG_LWIP_ICMP is not set

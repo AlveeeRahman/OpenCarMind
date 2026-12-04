@@ -44,6 +44,9 @@
 #include "version.h"
 #include "ml_infer.h"
 #include "rev_task.h"
+#if CONFIG_CARMIND_REV_AOL
+#include "rev_seol.h"
+#endif
 
 static const char *TAG = "door";
 
@@ -54,6 +57,22 @@ static const char *TAG = "door";
 #define CODE_TRIES      3
 
 static bool    s_authed;
+/* While a paired desktop works the door, it comes first on the shared USB console: logs drop to warnings (and the
+   board's once-a-second SYS line stops) so no log line lands between the pieces of a long GET reply. Normal logging
+   returns DOOR_QUIET_MS after the last door command. Without a desktop nothing changes. */
+#define DOOR_QUIET_MS 30000
+static volatile bool s_quiet;
+bool usb_door_quiet(void) { return s_quiet; }
+static void reply(const char *fmt, ...);
+static void door_quiet(bool on)
+{
+    if (on == s_quiet) return;
+    if (!on) { esp_log_level_set("*", (esp_log_level_t)CONFIG_LOG_DEFAULT_LEVEL); s_quiet = false;
+               ESP_LOGI(TAG, "door idle %d s: logging back to normal", DOOR_QUIET_MS / 1000); return; }
+    ESP_LOGI(TAG, "paired desktop on the door: logs at warnings until it goes idle");
+    s_quiet = true;
+    esp_log_level_set("*", ESP_LOG_WARN);
+}
 static bool    s_pair_only;                       /* the screen code was right: PAIR is the only command allowed */
 static int64_t s_last_ms;
 static char    s_nonce[33];
@@ -225,6 +244,18 @@ static void cmd_rev_status(void)
           (unsigned long)st.pairs, (unsigned long)st.dropped, (unsigned long)st.rejected, (double)st.drift, (double)st.mse_live, (double)st.mse_prior);
     reply("D error factory=%.4f learned=%.4f phys=%.4f n_factory=%lu n_learned=%lu n_phys=%lu prefer=%s", (double)st.err[0], (double)st.err[1],
           (double)st.err[2], (unsigned long)st.n_err[0], (unsigned long)st.n_err[1], (unsigned long)st.n_err[2], src[st.prefer]);
+#if CONFIG_CARMIND_REV_AOL
+    {
+        aol_info_t ai;
+        aol_glue_info(&ai);
+        reply("D seol have=%d ready=%d file=%s windows=%lu lessons=%lu fuel_lessons=%lu torque_lessons=%lu", ai.have, ai.ready,
+              ai.have ? ai.file : "-", (unsigned long)ai.windows, (unsigned long)ai.seol_updates, (unsigned long)ai.fuel_updates,
+              (unsigned long)ai.torque_updates);
+        reply("D seol trust=%.3f kappa=%.3f ctx=%lu revived=%lu (shown)", (double)ai.seol_rho, (double)ai.seol_kappa,
+              (unsigned long)ai.seol_ctx, (unsigned long)ai.seol_revived);
+        reply("D seol shown=q seen=%lu changed=%lu learners=1", (unsigned long)ai.seen, (unsigned long)ai.changed);
+    }
+#endif
     reply("D phys k=%.4e ready=%d rows=%lu path=%s", (double)st.k, st.k_ready, (unsigned long)st.k_rows, st.k_calc ? "calc" : "abs");
     reply("D cal c=%.4f fill_rev=%lu used=%d skipped=%d fills=%d", (double)st.cal, (unsigned long)st.fill_rev, st.used, st.skipped, st.fills);
     reply("D life litres=%.3f km=%.3f", st.life_l, st.life_km);
@@ -337,6 +368,7 @@ static void handle(char *line, char *buf, char *b64)
         s_nonce[0] = 0;                              /* one try per HELLO */
         if (ok) {
             s_authed = true; s_pair_only = false; s_last_ms = t;
+            door_quiet(true);
 #if BOARD_MOSAICO
             /* the release name has spaces ("OpenCarMind EdgeOS 2.1.0") and a key=value field cannot: fw=OpenCarMind-EdgeOS-2.1.0 */
             char fw[32];
@@ -365,6 +397,7 @@ static void handle(char *line, char *buf, char *b64)
         if (!a1 || !a2 || !a3 || !a4 || !unb64(a4, buf, GET_MAX)) { reply("ERR usage: PAIR <host> <port> <token> <cert b64>"); return; }
         if (uploader_pair(a1, (unsigned)atoi(a2), a3, buf)) {
             s_authed = true; s_pair_only = false;   /* this computer now holds the pairing token it just sent */
+            door_quiet(true);
             reply("OK PAIR");
         }
         else reply("ERR pairing values not valid");
@@ -400,9 +433,9 @@ static void handle(char *line, char *buf, char *b64)
         /* not while the Wi-Fi task holds a pointer into the list (a round running), the screen's Forget rule */
         if (OCM_REFUSED(OS_SVC_WIFI_EDIT, false)) { reply("ERR busy: %s, try again when parked", os_refusal(OS_SVC_WIFI_EDIT)); return; }
         int fr = wifi_sync_forget(ssid);
-        if (fr > 0) reply("OK WIFI-FORGET");
+        if (fr == 2) reply("OK WIFI-FORGET queued: applied when the clock sync round ends");
+        else if (fr > 0) reply("OK WIFI-FORGET");
         else if (fr == 0) reply("ERR no such network");
-        else if (fr == -1) reply("ERR busy: Wi-Fi is using the network list, try again in a minute");
         else reply("ERR could not write the network list");
 #else
         if (wifi_creds_remove(ssid)) reply("OK WIFI-FORGET"); else reply("ERR no such network");
@@ -505,7 +538,10 @@ static void door_task(void *arg)
     for (;;) {
         uint8_t c;
 #if BOARD_MOSAICO
-        if (mosaico_console_read(&c, 1, portMAX_DELAY) != 1) continue;
+        if (mosaico_console_read(&c, 1, pdMS_TO_TICKS(1000)) != 1) {
+            if (s_quiet && now_ms() - s_last_ms > DOOR_QUIET_MS) door_quiet(false);
+            continue;
+        }
 #else
         if (usb_serial_jtag_read_bytes(&c, 1, portMAX_DELAY) != 1) continue;
 #endif

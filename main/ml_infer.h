@@ -43,13 +43,23 @@ int  ml_selftest_state(void);
    with an internal-RAM stack (the USB door), and only while parked. If the new model does not load, the old one is loaded back
    and false is returned with the reason in why. */
 bool ml_select_model(int id, char *why, size_t why_n);
-/* R.E.V learning can run: R.E.V selected and loaded, with a 64-value "z" output, and not in safe mode. */
+/* Learning can run on the loaded model: it has a 64-value "z" output (R.E.V, and E.V on the S31 test
+   firmware), and the board is not in safe mode. The name is historical: it no longer means "R.E.V is selected". */
 bool ml_rev_active(void);
+/* What the learners need from model id: its factory fuel head w0 [z, 1], its id (first 4 bytes of the file's sha256, which
+   every learned state carries) and its estimate scaling (static tables). False when that model has no z in this build. */
+bool ml_learn_params(int id, const float **w0, uint32_t *prior_id, const float **est_mean, const float **est_std);
 
 /* What the OBD task knows about the window it is about to feed (rev_task.c): the measured fuel label for the last 5 s and the
    physics estimate for the same 5 s, both in L/h. Same task as ml_feed(), so no lock. */
-typedef struct { bool label_ok; float label_lph; bool phys_ok; float phys_lph; } ml_rev_in_t;
+typedef struct {
+    bool label_ok; float label_lph; bool phys_ok; float phys_lph;
+    bool tq_ok; float tq_nm;      /* REV-SeOL's torque witness: physics torque from PID 0x62, the fuel rate or MAF */
+} ml_rev_in_t;
 void ml_set_rev_inputs(const ml_rev_in_t *in);
+/* REV-SeOL (CONFIG_CARMIND_REV_AOL): a drive started with this car (VIN, may be empty); its learned state is chosen by a
+   hash of the VIN, so the VIN itself never becomes a file name. OBD task. */
+void ml_aol_car(const char *vin);
 
 void ml_init(void);
 void ml_feed(const obd_values_t *v, int64_t now_ms);
@@ -79,6 +89,9 @@ typedef struct {
     float    learned_lph, prior_lph;
     uint32_t pass2_us;            /* the MAF-hidden second pass of the last inference, 0 when MAF was not in the window */
     uint32_t selftest_us;         /* one timed run of the loaded model at load */
+    /* appended for REV-SeOL: last_class, last_prob, last_est[1] and learned_lph are REV-SeOL's when aol_on */
+    bool     aol_on;
+    uint32_t aol_fuel_updates;    /* fuel head updates of the car in use: rev_task lets the picker choose "learned" from 150 */
 } ml_stats_t;
 void ml_get_stats(ml_stats_t *out);
 /* Class probabilities of the last window, in ML_CLASSES order. Returns how many were written, 0 before the first window. */

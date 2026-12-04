@@ -51,7 +51,7 @@ typedef struct {
 } bat_est_t;
 
 #define BAT_PERSIST_MAGIC 0x42455354u                 /* "BEST" */
-#define BAT_PERSIST_VER   3                           /* 3 (2026-11-19): qnom_mah added, so a saved soh can be rescaled when the
+#define BAT_PERSIST_VER   3                           /* 3: qnom_mah added, so a saved soh can be rescaled when the
                                                          nominal changes; a version-2 blob (65 mAh era) is dropped on load */
 typedef struct {
     uint32_t magic;

@@ -21,6 +21,10 @@
 #include "stop_core.h"
 #include "rev_task.h"
 #include "obd_ble.h"
+#include "brake_life.h"
+#if CONFIG_CARMIND_REV_AOL
+#include "rev_seol.h"
+#endif
 
 static const char *TAG = "drive";
 #define HARD_BRAKE_BAR 40.0f            /* model brake-pressure estimate counted as a hard brake (assumption, see report) */
@@ -105,9 +109,10 @@ static void rec_sample(void)
         if (m.last_class == 1 && R.last_cls != 1) R.brake_events++;
         R.last_cls = m.last_class;
         bool hard = m.last_class == 1 && m.last_est[0] >= HARD_BRAKE_BAR;
-        if (hard && !R.hard_on) R.hard_brakes++;
+        if (hard && !R.hard_on) { R.hard_brakes++; brake_life_hard(); }
         R.hard_on = hard;
     }
+    if (spd_ok) brake_life_sample(v, m.last_class == 1);   /* pad wear: the friction energy from the speed trace */
     R.km = (float)o->trip_km;
     R.fuel_l = o->trip_fuel_l;
     series_push(&S_SPD, v, false);
@@ -274,7 +279,13 @@ static void stop_apply(unsigned act)
     if ((act & STOP_DO_HALT) && !elm_user_stopped()) elm_user_stop(true);
     if (act & STOP_DO_CLOSE) {
         if (R.on) { status_get(&s_st); rec_finish(); }   /* the summary and the drives.csv line first */
-        if (!s_rev_flushed) { rev_flush(3000); s_rev_flushed = true; }   /* the learned fuel state of this drive */
+        if (!s_rev_flushed) {
+            rev_flush(3000);
+#if CONFIG_CARMIND_REV_AOL
+            aol_glue_flush(3000);                               /* REV-SeOL's state of the car in use */
+#endif
+            s_rev_flushed = true;
+        }   /* the learned fuel state of this drive */
         s_close_ok = sdlog_stop_close(500);
     }
     if (act & STOP_DO_PAUSE) sdlog_writers_hold(true);
@@ -347,6 +358,7 @@ static void drive_task(void *arg)
     (void)arg;
     history_load();
     if (s_hist.n) past_load(s_hist.d[s_hist.n - 1].session);
+    brake_life_init();
     int64_t last_rec = 0;
     stop_init(&s_stop);
     for (;;) {
@@ -364,6 +376,7 @@ static void drive_task(void *arg)
         if (active && !R.on) rec_start();
         if (R.on && active) { rec_sample(); rec_events(); }
         if (R.on && !active) rec_finish();              /* the car ended the drive (ignition off, link lost) */
+        brake_life_service(active);                     /* a recorded pad change; the wear count saved at the drive's end */
     }
 }
 

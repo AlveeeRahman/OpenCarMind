@@ -12,6 +12,7 @@ if(ocm_target STREQUAL "esp32s31")
     list(APPEND ocm_board_srcs "bat_anom.c" "bat_anom_core.c")     # AI service: battery anomaly detector (CONFIG_OCM_BAT_ANOM)
     list(APPEND ocm_board_srcs "ids_svc.c" "ids_core.c")           # AI service: the network guard (CONFIG_OCM_IDS)
     list(APPEND ocm_board_srcs "health_view.c" "health_text.c")    # the Health app's data and its plain words (2.1.0)
+    list(APPEND ocm_board_srcs "brake_life.c")                     # pad wear since the recorded pad change (Brakes app, 2.6)
     set(ocm_board_reqs esp_driver_i2c wear_levelling esp_pm esp_psram spi_flash esp_mm)
     list(APPEND ocm_board_reqs app_update)                        # esp_ota_ops.h for the prepared A/B rollback (OCM_APP_ROLLBACK);
                                                                    # a CONFIG test cannot pick REQUIRES (IDF reads them first)
@@ -77,13 +78,22 @@ idf_component_register(
          "rev_cal.c"
          "rev_state.c"
          "rev_task.c"
-    INCLUDE_DIRS "."
+         "obd_gate.c"
+    INCLUDE_DIRS "." "rev_seol/include"
     REQUIRES bt nvs_flash driver esp_driver_tsens esp_wifi esp_netif esp_event esp_http_client mbedtls esp_driver_usb_serial_jtag
              esp_lcd fatfs sdmmc vfs esp_timer esp_driver_gpio esp_app_format
              esp_driver_spi esp_driver_sdmmc esp_driver_ledc ${ocm_board_reqs}
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CARMIND_VERSION="${PROJECT_VER}")
+# REV-SeOL: the Edge-SeOL learner on R.E.V ships as a compiled library per chip for now (main/rev_seol/README.md);
+# its source will be published later. Only the header in main/rev_seol/include is source.
+if(CONFIG_CARMIND_REV_AOL)
+    add_prebuilt_library(ocm_rev_seol "${CMAKE_CURRENT_LIST_DIR}/rev_seol/lib/${ocm_target}/librev_seol.a"
+                         REQUIRES freertos log esp_timer heap)
+    target_link_libraries(${COMPONENT_LIB} PRIVATE ocm_rev_seol)
+    target_link_libraries(ocm_rev_seol INTERFACE ${COMPONENT_LIB})   # it saves each car's state through rev_state.c
+endif()
 if(ocm_target STREQUAL "esp32s31")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CARMIND_VERSION_HAS_NAME=1)   # "OpenCarMind EdgeOS 2.1.0" (version.h)
     # the RISC-V GCC flags snprintf("%s") copies whose length the code checks just before (custom_pids.c): warn, not fail

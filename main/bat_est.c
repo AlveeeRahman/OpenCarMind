@@ -121,7 +121,7 @@ static void step(int64_t release_us)
             s_soh.ref.full_soh = s_e.soh_full;
             AI_SEQ_PUT(&s_soh_seq, &s_soh_pub, &s_soh.ref);
             s_soh_gen++;
-            ESP_LOGI(TAG, "SoH warm start %d %% (measured capacity, test firmware)", CONFIG_OCM_BAT_WARM_SOH_PCT);
+            ESP_LOGI(TAG, "SoH warm start %d %% (measured capacity)", CONFIG_OCM_BAT_WARM_SOH_PCT);
         }
 #endif
         s_init = true;

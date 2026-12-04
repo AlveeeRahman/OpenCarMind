@@ -2,6 +2,9 @@
 #include "sys_mode.h"
 #include "ml_infer.h"
 #include "rev_task.h"
+#if CONFIG_CARMIND_REV_AOL
+#include "rev_seol.h"
+#endif
 #include "sched_mon.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -78,6 +81,9 @@ static void power_off(void)
     /* Logging already stopped when the hold passed 2 s; wait for the drive to be saved and closed. */
     if (!elm_wait_stopped(4000)) ESP_LOGW(TAG, "poll loop still busy after 4 s; saving what is logged");
     rev_flush(2000);                   /* the learned fuel state, before the card is unmounted */
+#if CONFIG_CARMIND_REV_AOL
+    aol_glue_flush(2000);              /* REV-SeOL's state of the car in use */
+#endif
     sdlog_prepare_sleep();
     set_shutdown(2);
     ESP_LOGW(TAG, "powering off (deep sleep); press BOOT to wake");

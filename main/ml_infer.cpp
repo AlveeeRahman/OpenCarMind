@@ -34,6 +34,9 @@ extern "C" {                     /* C headers without their own C++ guards, befo
 #include "harden.h"
 #include "sched_mon.h"
 #include "rev_task.h"
+#if CONFIG_CARMIND_REV_AOL
+#include "rev_seol.h"
+#endif
 #if CONFIG_CARMIND_REV_ENABLE
 #if CONFIG_IDF_TARGET_ESP32S31
 #include "ml_params_rev_s31.h"   /* generated from ml/onboard_s31/rev: the S31 export has its own hash, exponents and W0 */
@@ -44,6 +47,14 @@ extern "C" {                     /* C headers without their own C++ guards, befo
 static_assert(MLR_WINDOW == ML_WINDOW && MLR_BIN_S == ML_BIN_S && MLR_CHANNELS == ML_CHANNELS && MLR_IN_CHANNELS == ML_IN_CHANNELS &&
               MLR_DELTAS == ML_DELTAS && MLR_N_CLASSES == ML_N_CLASSES && MLR_N_ESTIMATES == ML_N_ESTIMATES, "E.V and R.E.V inputs differ");
 static_assert(MLR_Z_DIM + 1 == REV_NF, "R.E.V z size");
+#if defined(ML_Z_DIM)
+/* E.V with its z output: the same 64-value trunk feeds the same learners */
+static_assert(ML_Z_DIM == MLR_Z_DIM && ML_FUEL_INDEX == MLR_FUEL_INDEX, "E.V and R.E.V z differ");
+#define ML_EV_LEARNS 1
+#endif
+#endif
+#ifndef ML_EV_LEARNS
+#define ML_EV_LEARNS 0
 #endif
 
 static const char *TAG = "ml";
@@ -93,7 +104,11 @@ typedef struct {
 static const ml_model_desc_t MODELS[ML_MODEL_COUNT] = {
     {"ev", "CarMind E.V", ML_MODEL_VERSION, ML_QUANT, ML_TARGET_CHIP, ML_EV_DATA, ML_NORM_MEAN, ML_NORM_STD, ML_EST_MEAN, ML_EST_STD, ML_TRAINED},
 #if CONFIG_CARMIND_REV_ENABLE
+#if CONFIG_CARMIND_REV_AOL
+    {"rev", "CarMind REV-SeOL", MLR_MODEL_VERSION, MLR_QUANT, MLR_TARGET_CHIP, ml_rev_model_start, MLR_NORM_MEAN, MLR_NORM_STD, MLR_EST_MEAN, MLR_EST_STD, MLR_TRAINED},
+#else
     {"rev", "CarMind R.E.V", MLR_MODEL_VERSION, MLR_QUANT, MLR_TARGET_CHIP, ml_rev_model_start, MLR_NORM_MEAN, MLR_NORM_STD, MLR_EST_MEAN, MLR_EST_STD, MLR_TRAINED},
+#endif
 #else
     {"rev", "CarMind R.E.V", "", "", "", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
 #endif
@@ -128,6 +143,9 @@ typedef struct {
     uint8_t  model;                                  /* built with this model's normalisation; dropped if the model changed */
     bool     maf_seen;                               /* MAF is valid in some bin: R.E.V runs a second, MAF-hidden pass */
     ml_rev_in_t rev;                                 /* label and physics estimate for the same 5 s */
+#if CONFIG_CARMIND_REV_AOL
+    int8_t aol_judge;                                /* judge v1 symbol of the window (-1 undecided): REV-SeOL's teacher */
+#endif
 } ml_msg_t;
 static StaticMessageBuffer_t s_mb_struct;
 EXT_RAM_BSS_ATTR static uint8_t s_mb_store[sizeof(ml_msg_t) + sizeof(size_t) + 4];
@@ -144,9 +162,32 @@ static ml_rev_in_t s_rev_in;                         /* set by the OBD task just
 EXT_RAM_BSS_ATTR static float s_mask_in[ML_WINDOW * ML_IN_CHANNELS];   /* MAF-hidden copy of the input */
 EXT_RAM_BSS_ATTR static float s_phi[REV_NF];
 #endif
+#if CONFIG_CARMIND_REV_AOL
+static_assert(AOL_Z == MLR_Z_DIM && AOL_C == ML_N_CLASSES && ML_N_ESTIMATES == 3, "REV-SeOL sizes");
+EXT_RAM_BSS_ATTR static float s_z1[AOL_Z], s_z2[AOL_Z];   /* z of pass 1 (as shipped) and of the MAF-hidden pass */
+static bool s_diesel;                                     /* OBD task: no throttle plate, no throttle-based labels */
+static bool s_aol_abi_ok;                                  /* rsl_abi() == REV_SEOL_ABI, checked at ml init */
+static volatile bool s_aol_off_said;                       /* "REV-SeOL not learning" said this drive (ML task) */
+
+extern "C" void ml_aol_car(const char *vin)
+{
+    uint32_t h = 2166136261u;                             /* FNV-1a of the VIN: one state per car, the VIN stays off the disk */
+    for (const char *c = vin; c && *c; c++) { h ^= (uint8_t)*c; h *= 16777619u; }
+    char hex[12] = "";
+    if (vin && vin[0]) snprintf(hex, sizeof hex, "%08lX", (unsigned long)h);
+    aol_glue_car(0, hex);
+    rsl_judge_reset();
+}
+#else
+extern "C" void ml_aol_car(const char *vin) { (void)vin; }
+#endif
 
 static dl::Model     *s_model;
+#if CONFIG_CARMIND_REV_AOL
+static ml_stats_t     s_stats = {false, 0, 0, 0, 0, 0, -1, 0.0f, {0.0f, 0.0f, 0.0f}, 0, ML_MODEL_BOOT, false, false, 0.0f, 0.0f, 0, 0, false, 0};
+#else
 static ml_stats_t     s_stats = {false, 0, 0, 0, 0, 0, -1, 0.0f, {0.0f, 0.0f, 0.0f}, 0, ML_MODEL_BOOT, false, false, 0.0f, 0.0f, 0, 0};
+#endif
 static float          s_last_p[ML_N_CLASSES];
 static SemaphoreHandle_t s_stats_lock;
 static sched_job_t    s_job = -1;
@@ -166,11 +207,21 @@ extern "C" void ml_drive_ended(void)
 {
     if (s_job >= 0) sched_set_expected(s_job, false);   /* no rows are coming: a quiet model is not a stall */
     ml_reset_history();
+#if CONFIG_CARMIND_REV_AOL
+    aol_glue_drive_ended();
+    rsl_judge_reset();
+    s_aol_off_said = false;
+#endif
 }
 
 extern "C" void ml_feed(const obd_values_t *v, int64_t now_ms)
 {
     if (!s_model || s_paused) return;
+#if CONFIG_CARMIND_REV_AOL
+    if (OBD_HAS(v, F_fuel_type)) { int ft = (int)v->f[F_fuel_type]; s_diesel = ft == 4 || ft == 19 || ft == 23; }   /* PID 0x51 */
+    rsl_judge_row(now_ms, OBD_HAS(v, F_speed) ? v->f[F_speed] : NAN, OBD_HAS(v, F_throttle) ? v->f[F_throttle] : NAN,
+           OBD_HAS(v, F_fuel_sys1) ? (int)v->f[F_fuel_sys1] : -1);
+#endif
     if (s_t0_ms < 0) s_t0_ms = now_ms;
     const unsigned char *trained = MODELS[s_active].trained;
     for (int c = 0; c < ML_CHANNELS; c++) {
@@ -234,7 +285,10 @@ static void build_and_send(uint32_t window_seq, int64_t start_ms, int64_t end_ms
     s_build.maf_seen = false;
     for (int t = 0; t < ML_WINDOW; t++) s_build.maf_seen |= m[t][MAF_CH] != 0;
     s_build.rev = s_rev_in;
-    s_rev_in.label_ok = s_rev_in.phys_ok = false;                /* one label per window */
+    s_rev_in.label_ok = s_rev_in.phys_ok = s_rev_in.tq_ok = false;   /* one label per window */
+#if CONFIG_CARMIND_REV_AOL
+    s_build.aol_judge = (int8_t)rsl_judge_window(end_ms, s_diesel);   /* the rule-based judge's symbol, -1 undecided */
+#endif
     s_build.queued_us = esp_timer_get_time();
     if (xMessageBufferSend(s_mb, &s_build, sizeof s_build, 0) != sizeof s_build) {
         xSemaphoreTake(s_stats_lock, portMAX_DELAY); s_stats.dropped++; xSemaphoreGive(s_stats_lock);
@@ -299,7 +353,8 @@ static dl::TensorBase *output(dl::Model *m, const char *name)
     return it == outs.end() ? nullptr : it->second;
 }
 
-/* Which outputs the loaded model has: man and est are required; z (R.E.V) only switches learning on. Caller holds the model lock. */
+/* Which outputs the loaded model has: man and est are required; z (R.E.V, and E.V only switches learning on.
+   Caller holds the model lock. */
 static bool check_outputs(dl::Model *m)
 {
     dl::TensorBase *man = output(m, "man"), *est = output(m, "est"), *z = output(m, "z");
@@ -352,12 +407,24 @@ static void ml_task(void *arg)
 {
     (void)arg;
     /* PSRAM, off the 6 KB stack: header, line and the R.E.V scratch */
-    EXT_RAM_BSS_ATTR static char header[384];
-    EXT_RAM_BSS_ATTR static char line[384];
+    EXT_RAM_BSS_ATTR static char header[1024];
+    EXT_RAM_BSS_ATTR static char line[1024];
     snprintf(header, sizeof header, "window_seq,start_ms,end_ms,model,manoeuvre,p_%s,p_%s,p_%s,p_%s,"
              "est_brake_pressure_bar,est_flywheel_torque_nm,est_fuel_rate_lph,latency_us,queue_ms,"
              "model_name,fuel_label_lph,est_fuel_prior_lph,est_fuel_rev_lph,phys_lph,phys_k,rev_commits,rev_resets,fuel_cal,pass2_us\n",
              ML_CLASSES[0], ML_CLASSES[1], ML_CLASSES[2], ML_CLASSES[3]);
+#if CONFIG_CARMIND_REV_AOL
+    {
+        /* REV-SeOL: the row's manoeuvre and p_* are Edge-SeOL's answer, est_flywheel_torque_nm and est_fuel_rev_lph the
+           learned heads; the frozen model's values follow in rev_*, then Edge-SeOL's state: 19 columns. */
+        size_t L = strlen(header);
+        L += snprintf(header + L - 1, sizeof header - L + 1, ",rev_manoeuvre,rev_p_%s,rev_p_%s,rev_p_%s,rev_p_%s,rev_torque_nm,rev_fuel_lph,"
+                 "seol_judge_v1,seol_ready,seol_taught,seol_ctx,seol_trust,seol_kappa,seol_windows,seol_lessons,"
+                 "seol_fuel_taught,seol_fuel_lessons,seol_torque_taught,seol_torque_lessons,seol_us",
+                 ML_CLASSES[0], ML_CLASSES[1], ML_CLASSES[2], ML_CLASSES[3]) - 1;
+        snprintf(header + L, sizeof header - L, "\n");
+    }
+#endif
     for (;;) {
         size_t got = xMessageBufferReceive(s_mb, &s_run, sizeof s_run, pdMS_TO_TICKS(5000));
         if (got != sizeof s_run) {
@@ -391,7 +458,20 @@ static void ml_task(void *arg)
         uint32_t us2 = 0;
 #if CONFIG_CARMIND_REV_ENABLE
         dl::TensorBase *z = s_z_ok ? output(s_model, "z") : nullptr;
-        rev = z && s_active == ML_MODEL_REV && ml_rev_active();
+        rev = z && ml_rev_active();                    /* whichever model is loaded, if it has z: both learn */
+#if CONFIG_CARMIND_REV_AOL
+        if (!rev && !s_aol_off_said) {
+            /* Say once per drive why the learner is not running, with the model that is: a drive that silently runs
+               without REV-SeOL (another model, a file without z, safe mode) is otherwise only visible in the ML CSV. */
+            s_aol_off_said = true;
+            const char *why = !s_z_ok ? "this model has no z output"
+                            : (s_active != ML_MODEL_REV && !ML_EV_LEARNS) ? "it runs on R.E.V only on this board"
+                            : sched_safe_mode() ? "safe mode" : "learning is off";
+            sys_event(EV_WARN, "REV-SeOL not learning on %s %s: %s", md->name, md->version, why);
+        }
+        float fuel2 = e[ML_N_ESTIMATES - 1];
+        if (rev) for (int k = 0; k < AOL_Z; k++) s_z1[k] = value_at(z, k);   /* pass 1's z, before pass 2 overwrites it */
+#endif
         if (rev && s_run.maf_seen) {
             memcpy(s_mask_in, s_run.in, sizeof s_mask_in);
             for (int t = 0; t < ML_WINDOW; t++) {
@@ -405,10 +485,16 @@ static void ml_task(void *arg)
             quantize_into(in, s_mask_in, in->get_size());
             s_model->run();
             us2 = (uint32_t)(esp_timer_get_time() - t2);
+#if CONFIG_CARMIND_REV_AOL
+            fuel2 = value_at(est, ML_N_ESTIMATES - 1) * md->est_std[ML_N_ESTIMATES - 1] + md->est_mean[ML_N_ESTIMATES - 1];
+#endif
         }
         if (rev) {
             for (int k = 0; k < REV_NF - 1; k++) s_phi[k] = value_at(z, k);
             s_phi[REV_NF - 1] = 1.0f;
+#if CONFIG_CARMIND_REV_AOL
+            memcpy(s_z2, s_phi, sizeof s_z2);                            /* MAF-hidden z: pass 2, or pass 1 when MAF was absent */
+#endif
         }
 #endif
         xSemaphoreGive(s_model_lock);
@@ -419,7 +505,7 @@ static void ml_task(void *arg)
 #if CONFIG_CARMIND_REV_ENABLE
         float prior_std, learned_std;
         if (rev && rev_predict(s_phi, &prior_std, &learned_std)) {
-            const float mu = MLR_EST_MEAN[MLR_FUEL_INDEX], sd = MLR_EST_STD[MLR_FUEL_INDEX];
+            const float mu = md->est_mean[MLR_FUEL_INDEX], sd = md->est_std[MLR_FUEL_INDEX];   /* the loaded model's scaling */
             prior_lph = clip_lph(prior_std * sd + mu);
             learned_lph = clip_lph(learned_std * sd + mu);
             learned_ok = true;
@@ -427,6 +513,27 @@ static void ml_task(void *arg)
                 rev_pair(s_phi, (s_run.rev.label_lph - mu) / sd, s_run.rev.label_lph, prior_lph, learned_lph, s_run.rev.phys_ok, s_run.rev.phys_lph);
             rev_get_status(&rs);
             phys_k = rs.k;
+        }
+#endif
+        /* REV-SeOL: the learners on R.E.V's own outputs; its class, torque and learned fuel replace R.E.V's from here on.
+           The frozen values go to the CSV's rev_* columns. Brake pressure and the pass-1 fuel stay R.E.V's. */
+#if CONFIG_CARMIND_REV_AOL
+        float p0[ML_N_CLASSES], tq0 = e[1];
+        int best0 = best;
+        memcpy(p0, p, sizeof p0);
+        bool aol = false;
+        aol_out_t ao = {};
+        uint32_t aol_us = 0;
+        if (rev && s_aol_abi_ok) {
+            int64_t ta = esp_timer_get_time();
+            aol_glue_window(p, e, fuel2, s_z1, s_z2, s_run.aol_judge, s_run.rev.label_ok ? s_run.rev.label_lph : -1.0f,
+                            s_run.rev.tq_ok ? s_run.rev.tq_nm : NAN, s_run.end_ms, &ao);
+            aol_us = (uint32_t)(esp_timer_get_time() - ta);
+            aol = true;
+            best = 0;
+            for (int k = 0; k < ML_N_CLASSES; k++) { p[k] = ao.s[k]; if (p[k] > p[best]) best = k; }   /* REV-SeOL shown */
+            e[1] = ao.torque_nm;
+            if (learned_ok) learned_lph = clip_lph(ao.fuel_lph);         /* REV-SeOL's fuel head replaces the Huber-RLS one */
         }
 #endif
         int n = snprintf(line, sizeof line, "%lu,%lld,%lld,%s%s,%s,%.4f,%.4f,%.4f,%.4f,%.2f,%.2f,%.1f,%lu,%lld,%s,",
@@ -442,6 +549,24 @@ static void ml_task(void *arg)
         } else {
             n += snprintf(line + n, sizeof line - n, ",,,,,,,%.4f,\n", cal);
         }
+#if CONFIG_CARMIND_REV_AOL
+        if (n > 0 && n < (int)sizeof line) {
+            if (line[n - 1] == '\n') n--;                             /* the REV-SeOL columns go before the newline */
+            if (aol) {
+                aol_info_t ai;
+                aol_glue_info(&ai);
+                n += snprintf(line + n, sizeof line - n, ",%s,%.4f,%.4f,%.4f,%.4f,%.2f,%.2f,%s,%d,%d,%d,%.3f,%.3f,%lu,%lu,%d,%lu,%d,%lu,%lu",
+                              ML_CLASSES[best0], p0[0], p0[1], p0[2], p0[3], tq0, fuel2,
+                              s_run.aol_judge >= 0 ? ML_CLASSES[s_run.aol_judge] : "", ao.s_ready, ao.s_taught, ao.s_ctx,
+                              (double)ao.s_rho, (double)ao.s_kappa, (unsigned long)ai.windows, (unsigned long)ai.seol_updates,
+                              ao.fuel_taught, (unsigned long)ai.fuel_updates, ao.torque_taught, (unsigned long)ai.torque_updates,
+                              (unsigned long)aol_us);
+                n += snprintf(line + n, sizeof line - n, "\n");
+            } else {
+                n += snprintf(line + n, sizeof line - n, ",,,,,,,,,,,,,,,,,,,\n");
+            }
+        }
+#endif
         sdlog_write_ml_line(header, line);
         cpu_monitor_add_ai_us(us + us2);
 #if CONFIG_CARMIND_ML_SYNTH_TEST
@@ -454,6 +579,10 @@ static void ml_task(void *arg)
         s_stats.last_at_ms = esp_timer_get_time() / 1000;
         s_stats.learned_ok = learned_ok; s_stats.learned_lph = learned_lph; s_stats.prior_lph = prior_lph;
         s_stats.pass2_us = us2;
+#if CONFIG_CARMIND_REV_AOL
+        s_stats.aol_on = aol;
+        if (aol) { aol_info_t ai; aol_glue_info(&ai); s_stats.aol_fuel_updates = ai.fuel_updates; }
+#endif
         memcpy(s_last_p, p, sizeof s_last_p);
         xSemaphoreGive(s_stats_lock);
         sched_end(s_job);
@@ -470,8 +599,9 @@ static void synth_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(1000));
     int64_t t0 = esp_timer_get_time() / 1000;
     obd_values_t v;
-    for (int i = 0; i < 500; i++) {
-        float t = i * 0.2f, spd, acc;
+    const int repeat = 1;
+    for (int i = 0; i < 500 * repeat; i++) {
+        float t = (i % 500) * 0.2f, spd, acc;
         if (t < 20)      { spd = 0;                  acc = 0; }
         else if (t < 40) { spd = (t - 20) * 3.0f;    acc = 1; }
         else if (t < 70) { spd = 60;                 acc = 0; }
@@ -497,7 +627,7 @@ static void synth_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(100));          /* real windows are 10 s apart; give the task time to drain */
         }
     }
-    ESP_LOGI(TAG, "synthetic drive fed: 10 windows");
+    ESP_LOGI(TAG, "synthetic drive fed: %d windows", 10 * repeat);
     vTaskDelete(NULL);
 }
 #endif
@@ -564,7 +694,29 @@ extern "C" int ml_selftest_state(void) { return s_selftest_state; }
 
 extern "C" bool ml_rev_active(void)
 {
-    return s_active == ML_MODEL_REV && s_model && s_z_ok && !OCM_REFUSED(OS_SVC_LEARNER, sched_safe_mode());
+    return (s_active == ML_MODEL_REV || ML_EV_LEARNS) && s_model && s_z_ok && !OCM_REFUSED(OS_SVC_LEARNER, sched_safe_mode());
+}
+
+extern "C" bool ml_learn_params(int id, const float **w0, uint32_t *prior_id, const float **est_mean, const float **est_std)
+{
+#if CONFIG_CARMIND_REV_ENABLE
+    if (id == ML_MODEL_REV) { *w0 = MLR_W0; *prior_id = MLR_PRIOR_ID; *est_mean = MLR_EST_MEAN; *est_std = MLR_EST_STD; return true; }
+#if ML_EV_LEARNS
+    if (id == ML_MODEL_EV) { *w0 = ML_W0; *prior_id = ML_PRIOR_ID; *est_mean = ML_EST_MEAN; *est_std = ML_EST_STD; return true; }
+#endif
+#endif
+    (void)id; (void)w0; (void)prior_id; (void)est_mean; (void)est_std;
+    return false;
+}
+
+/* the learners follow the loaded model: Edge-SeOL's car state and the fuel head are kept per model */
+static void learners_bind(void)
+{
+#if CONFIG_CARMIND_REV_AOL
+    const float *w0, *mu, *sd;
+    uint32_t pid;
+    if (ml_learn_params(s_active, &w0, &pid, &mu, &sd)) aol_glue_network(s_active == ML_MODEL_EV, pid, mu, sd);
+#endif
 }
 
 static void announce(void)
@@ -644,6 +796,7 @@ extern "C" bool ml_select_model(int id, char *why, size_t why_n)
     for (int k = 0; k < 3; k++) s_stats.last_est[k] = 0;
     xSemaphoreGive(s_stats_lock);
     announce();
+    learners_bind();
     rev_model_changed(ml_rev_active());
     return true;
 }
@@ -653,6 +806,12 @@ extern "C" void ml_init(void)
 #if CONFIG_CARMIND_ML_ENABLE
     s_stats_lock = xSemaphoreCreateMutex();
     s_model_lock = xSemaphoreCreateMutex();
+#if CONFIG_CARMIND_REV_AOL
+    s_aol_abi_ok = rsl_abi() == REV_SEOL_ABI;                 /* the header and the compiled library agree on the layout */
+    aol_glue_init();                                          /* always: saves and info stay safe; windows need the check */
+    if (!s_aol_abi_ok) sys_event(EV_ERROR, "REV-SeOL library and header differ: learner off");
+    rsl_judge_reset();
+#endif
     s_mb = xMessageBufferCreateStatic(sizeof s_mb_store, s_mb_store, &s_mb_struct);
     int64_t t0 = esp_timer_get_time();
     size_t heap0 = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -677,6 +836,7 @@ extern "C" void ml_init(void)
              MODELS[s_active].quant, MODELS[s_active].target, (esp_timer_get_time() - t0) / 1000, ML_RAM_DELTA(heap0, heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              s_z_ok ? "yes" : "no");
     s_stats.selftest_us = selftest();
+    learners_bind();                                 /* before the first window: the learners sit on this model */
 #if CONFIG_IDF_TARGET_ESP32S31
     if (!os_admit_model(s_active, s_stats.selftest_us, NULL, 0)) {
         sys_event(EV_ERROR, "Model refused: a deadline would fail");   /* the response-time analysis (os_core.h) */

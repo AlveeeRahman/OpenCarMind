@@ -79,7 +79,7 @@ static void hv_core(health_view_t *v)
         v->soh_ref_n = be.soh_ref_n;
         v->soh_src = be.soh_src == SOH_SRC_FULL ? HV_SOH_FULL : be.soh_src == SOH_SRC_MODEL ? HV_SOH_MODEL : HV_SOH_LEARNING;
         v->soh_pct = be.soh_src == SOH_SRC_FULL ? be.soh_full_pct : be.soh_src == SOH_SRC_MODEL ? be.soh_model_pct : 0.0f;
-        if (v->soh_pct > 100.0f) v->soh_pct = 100.0f;   /* a cell above its nominal is a full cell, not "102 %" (owner, 2026-11-19) */
+        if (v->soh_pct > 100.0f) v->soh_pct = 100.0f;   /* a cell above its nominal is a full cell, not "102 %" */
     }
 #endif
 #if CONFIG_OCM_BAT_ANOM
