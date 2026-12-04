@@ -411,6 +411,12 @@ void rev_row(const obd_values_t *row, int64_t now_ms, fuel_src_t src, float raw_
     torque_row(row, now_ms, kph);
     if (!s_learning) return;
     ml_rev_in_t in = {0};
+    /* No diesel samples in the factory training data. Do not feed its
+       rate or airflow to the existing gasoline head/physics learner. */
+    if (OBD_HAS(row, F_fuel_type) && econ_is_diesel((int)row->f[F_fuel_type])) {
+        ml_set_rev_inputs(&in);
+        return;
+    }
     if ((src == FUEL_PID || src == FUEL_MAF) && raw_lph >= 0) rev_label_push(&s_label, now_ms, raw_lph);
     in.label_ok = rev_label_mean(&s_label, now_ms, &in.label_lph);
 #if CONFIG_CARMIND_REV_PHYS
