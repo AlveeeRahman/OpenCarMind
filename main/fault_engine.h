@@ -45,6 +45,14 @@ typedef struct {
 /* Convert raw DTC bytes (pairs) into "P0300 P0171". Returns number of codes. */
 int  dtc_bytes_to_string(const uint8_t *b, int n, char *out, size_t out_sz);
 
+/* Decode the adapter's whole reply to Mode 03, 07 or 0A (echo 0x43, 0x47 or 0x4A) into "P0300 P0171". The reply is
+   read one message at a time: a line is one computer's single-frame answer, and a frame-length line ("00A") followed by
+   "0:", "1:" ... lines is one multi-frame answer. A message counts only when it starts with the echo byte, so the echo
+   is never decoded as a code. On CAN (can = true) the byte after the echo is the code count (ISO 15765-4); otherwise
+   the rest of the message is code pairs. 00 00 pairs are padding. A code reported by several computers is listed once.
+   "NO DATA", an empty reply and a count of 0 give "". Returns the number of codes. */
+int  dtc_parse_reply(const char *resp, uint8_t echo, bool can, char *out, size_t out_sz);
+
 /* Forget which codes have been seen (call at session start). */
 void fault_engine_reset(void);
 

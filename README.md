@@ -543,7 +543,7 @@ Decoded against the release ELF, the core dump left on the board says "A stack o
 
 </details>
 
-End drive, Settings > Stop logging and Turn off now share one stop. It latches the car link off, writes the summary, closes the drive files, pauses the battery log and checks that nothing more is written. It always ends in **Safe to unplug** or in a named failure, within 35 seconds, and logging stays off until you tap Start logging or the board restarts. In 2.1.0, End drive saved the drive and then let the next one start at once, and a busy link could leave the drive open. The ESP-Mosaico's POWER key switches the board off at once without saving, so Turn off comes first. Details are in the [user manual](docs/manual/edgeos-2.1.0.md#stop).
+End drive, Settings > Stop logging and Turn off now share one stop. It latches the car link off, writes the summary, closes the drive files, pauses the battery log when it is built in and checks that nothing more is written. It always ends in **Safe to unplug** or in a named failure, within 35 seconds, and logging stays off until you tap Start logging or the board restarts. In 2.1.0, End drive saved the drive and then let the next one start at once, and a busy link could leave the drive open. The ESP-Mosaico's POWER key switches the board off at once without saving, so Turn off comes first. Details are in the [user manual](docs/manual/edgeos-2.1.0.md#stop).
 
 OpenCarMind also runs on Espressif's ESP-Mosaico<sup>[[12]](#ref-12)</sup>, an ESP32-S31 board with a 480 × 480 AMOLED touch screen, 32 MB of PSRAM and a 128 MB NAND for the drive logs. Up to version 1.2.0 that build was called mossREV. Version 2.0.0 is called OpenCarMind EdgeOS 2.0.0. It is not related to Ubiquiti's EdgeOS router software.
 

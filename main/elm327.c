@@ -40,7 +40,6 @@ static const char *TAG = "elm";
 
 #define LINK_UP_BIT   BIT0
 #define SLOW_PER_CYCLE 3            /* slow PIDs polled per cycle, round-robin */
-#define RAW_EVERY_SLOW_PASSES CONFIG_OBD_RAW_EVERY_PASSES   /* undecoded supported PIDs: raw-logged every Nth pass through the slow list */
 
 static StreamBufferHandle_t s_rx;
 static EventGroupHandle_t   s_ev;
@@ -123,8 +122,6 @@ static void pattern_step(const obd_values_t *v)
     }
     pattern_result_t r;
     if (pattern_feed(&s_pattern, esp_timer_get_time() / 1000, sig, valid, &r)) {
-        sdlog_write_pattern_window(r.window_seq, r.start_ms, r.end_ms, r.samples, r.pattern_id, r.dist, r.novelty, r.spawned,
-                                   r.sax_rpm, r.sax_speed, r.features, PATTERN_FEATURES);
         sdlog_set_window_seq(r.window_seq);
         ml_window_closed(r.window_seq, r.start_ms, r.end_ms);   /* hands the input to the inference task, never waits */
         STATUS_LOCK();
@@ -146,6 +143,9 @@ static char         s_default_header[12];   /* "7DF" or "18DB33F1" when protocol
 static char         s_cur_header[12];
 static char         s_poll_header[12];      /* the main poll's header: the engine's physical address when several computers
                                                answer on CAN (pick_engine_ecu), else s_default_header */
+static char         s_rx_id[12];            /* the engine's reply id when it answers broadcast requests only: the poll keeps
+                                               s_default_header and the adapter shows only this id's replies (ATCRA), else "" */
+static bool         s_rx_on;                /* that filter is set on the adapter now (ATZ and ATAR clear it) */
 
 /* ------------------------------------------------------------------ connection search state */
 static volatile bool     s_explore_req, s_exploring;
@@ -502,15 +502,35 @@ static void set_header(const char *hdr)
     if (elm_transact(cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS) > 0) snprintf(s_cur_header, sizeof s_cur_header, "%s", hdr);
 }
 
+/* The engine-only receive filter (ecu_rx_filter_cmd): on for the poll, off for requests meant for every computer (DTCs)
+   or another address (custom PIDs with their own header). Without AR the adapter keeps the filter across ATSH. */
+static void rx_filter(bool on)
+{
+    if (!s_rx_id[0]) on = false;
+    if (on == s_rx_on) return;
+    char cmd[24], resp[32];
+    if (on) snprintf(cmd, sizeof cmd, "ATCRA%s", s_rx_id);
+    else snprintf(cmd, sizeof cmd, "ATAR");
+    if (elm_transact(cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS) > 0 && strstr(resp, "OK")) s_rx_on = on;
+}
+
+/* the main poll's address: its header, and the engine-only filter when pick_engine_ecu set one */
+static void poll_address(void)
+{
+    if (strcmp(s_cur_header, s_poll_header) != 0) set_header(s_poll_header);
+    rx_filter(true);
+}
+
 
 static void poll_custom(size_t idx)
 {
     custom_pid_t *c = &s_custom[idx];
     if (c->header[0]) {
         if (!s_default_header[0]) return;        /* header switching only on CAN */
+        rx_filter(false);                        /* the reply comes from the computer this header addresses */
         set_header(c->header);
-    } else if (strcmp(s_cur_header, s_poll_header) != 0) {
-        set_header(s_poll_header);
+    } else {
+        poll_address();
     }
     char resp[256];
     int rc = elm_transact(c->cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS);
@@ -538,21 +558,17 @@ static void poll_dtcs(void)
         g_status.obd.status_valid = true;
         STATUS_UNLOCK();
     }
-    static const struct { const char *cmd; const char *prefix; size_t off; } modes[] = {
-        {"03", "43", offsetof(obd_values_t, dtcs)},
-        {"07", "47", offsetof(obd_values_t, pending_dtcs)},
-        {"0A", "4A", offsetof(obd_values_t, permanent_dtcs)},
+    static const struct { const char *cmd; uint8_t echo; size_t off; } modes[] = {
+        {"03", 0x43, offsetof(obd_values_t, dtcs)},
+        {"07", 0x47, offsetof(obd_values_t, pending_dtcs)},
+        {"0A", 0x4A, offsetof(obd_values_t, permanent_dtcs)},
     };
     for (size_t m = 0; m < 3; m++) {
         char resp[256];
         int rc = elm_transact(modes[m].cmd, resp, sizeof resp, 4000);
-        if (rc <= 0 || resp_is_error(resp)) continue;
-        n = bytes_after_prefix(resp, modes[m].prefix, b, sizeof b, NULL, 0);
+        if (rc <= 0 || resp_is_error(resp)) continue;    /* no answer: keep the last read */
         char codes[64] = "";
-        if (n >= 1) {
-            int start = (n % 2) ? 1 : 0;     /* CAN replies carry a count byte first */
-            dtc_bytes_to_string(b + start, n - start, codes, sizeof codes);
-        }
+        dtc_parse_reply(resp, modes[m].echo, s_default_header[0] != 0, codes, sizeof codes);   /* one answer per computer, merged */
         char *dst = (char *)&g_status.obd + modes[m].off;
         STATUS_LOCK();
         bool changed = strcmp(dst, codes) != 0;
@@ -623,6 +639,8 @@ static bool try_protocols(char *resp, size_t sz)
 static void pick_engine_ecu(void)
 {
     snprintf(s_poll_header, sizeof s_poll_header, "%s", s_default_header);
+    rx_filter(false);
+    s_rx_id[0] = 0;
     if (!s_default_header[0]) return;                 /* not CAN: one answer per request */
     static sched_job_t job = -1;
     if (job < 0) job = sched_register("ecu_pick", 10000, 10000, true);
@@ -678,12 +696,33 @@ static void pick_engine_ecu(void)
             sys_event(EV_INFO, "Engine ECU %s picked (%d answering)", ecus[pick].resp_id, n);
         } else {
             set_header(s_default_header);
-            sys_event(EV_WARN, "Engine ECU %s did not verify: polling all ECUs", ecus[pick].resp_id);
+            /* The engine answered the broadcast 0100 but not its own address: keep 7DF and show only its replies. Checked
+               with the same 0100 list and 010C as above, or the filter comes off and every computer's replies are read. */
+            char cra[24];
+            if (ecu_rx_filter_cmd(&ecus[pick], cra, sizeof cra)) {
+                sched_kick();
+                snprintf(s_rx_id, sizeof s_rx_id, "%s", ecus[pick].resp_id);
+                rx_filter(true);
+                ok = s_rx_on && elm_transact("0100", resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS) > 0 && !resp_is_error(resp);
+                if (ok) { collapse_hex(resp, hex, sizeof hex); ok = strcmp(hex, want) == 0; }
+                if (ok) {
+                    sched_kick();
+                    ok = elm_transact("010C", resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS) > 0 && !resp_is_error(resp);
+                    if (ok) { collapse_hex(resp, hex, sizeof hex); ok = strncmp(hex, "410C", 4) == 0 && strlen(hex) >= 8; }
+                }
+                if (!ok) { rx_filter(false); s_rx_id[0] = 0; }
+            }
+            if (ok) {
+                result = "engine-filter";
+                sys_event(EV_INFO, "Engine ECU %s answers broadcast only: filter on", ecus[pick].resp_id);
+            } else {
+                sys_event(EV_WARN, "Engine ECU %s did not verify: polling all ECUs", ecus[pick].resp_id);
+            }
         }
     }
     char j[160];
-    snprintf(j, sizeof j, "{\"result\":\"%s\",\"answering\":%d,\"engine\":\"%s\",\"poll_header\":\"%s\"}",
-             result, n, pick >= 0 ? ecus[pick].resp_id : "", s_poll_header);
+    snprintf(j, sizeof j, "{\"result\":\"%s\",\"answering\":%d,\"engine\":\"%s\",\"poll_header\":\"%s\",\"rx_filter\":\"%s\"}",
+             result, n, pick >= 0 ? ecus[pick].resp_id : "", s_poll_header, s_rx_id);
     sdlog_meta_set_json("poll_ecu", j);
     sched_end(job);
     sched_set_expected(job, false);
@@ -713,6 +752,8 @@ static bool elm_initialise(void)
     s_cur_header[0] = 0;
     s_default_header[0] = 0;
     s_poll_header[0] = 0;
+    s_rx_id[0] = 0;
+    s_rx_on = false;
 
     s_resp_count = false;
     char batch[16] = "";
@@ -923,6 +964,8 @@ static void run_explore(void)
     int n = 0, pick = -1;
 
     s_cur_header[0] = 0;
+    s_rx_id[0] = 0;
+    s_rx_on = false;
     elm_transact("ATZ", resp, sizeof resp, 4000);
     sched_kick();
     static const char *init[] = {"ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATST32"};
@@ -1030,18 +1073,18 @@ static void obd_task(void *arg)
 
         s_in_drive = true;                                /* from here the model must not change (usb_door refuses MODEL SET) */
         /* Build the polling lists from what the ECU supports. */
-        uint8_t fast[32], slow[160], raw[160];
-        int nf = 0, ns = 0, nr = 0;
+        uint8_t fast[32], slow[160];
+        int nf = 0, ns = 0;
         for (int pid = 0x01; pid < 0x100; pid++) {
             if (!pid_supported(pid) || (pid & 0x1F) == 0) continue;
             if (pid == 0x01) continue;                       /* status: handled with DTCs */
             /* R.E.V's airflow constant needs absolute load (0x43) in every row, like MAF and rpm: one more ELM transaction per
                cycle, only while R.E.V is the selected model and only on cars that report 0x43. Calculated load (0x04) is fast already. */
             bool rev_fast = pid == 0x43 && rev_wants_abs_load();
-            if (pid_in_table(pid)) { if (pid_is_fast(pid) || (s_resp_count && pid_is_model_channel(pid)) || rev_fast) fast[nf++] = pid; else slow[ns++] = pid; }
-            else if (nr < 160) raw[nr++] = pid;
+            if (!pid_in_table(pid)) continue;                /* no decoder, no feature reads it: not polled */
+            if (pid_is_fast(pid) || (s_resp_count && pid_is_model_channel(pid)) || rev_fast) fast[nf++] = pid; else slow[ns++] = pid;
         }
-        ESP_LOGI(TAG, "polling %d fast, %d slow, %d raw-only PIDs, %u custom", nf, ns, nr, (unsigned)s_custom_n);
+        ESP_LOGI(TAG, "polling %d fast, %d slow PIDs, %u custom", nf, ns, (unsigned)s_custom_n);
         s_fast_fields[0] = s_fast_fields[1] = 0;
         for (int i = 0; i < F_COUNT; i++)
             for (int k = 0; k < nf; k++)
@@ -1061,7 +1104,7 @@ static void obd_task(void *arg)
         if (poll_job < 0) poll_job = sched_register("obd_poll", 1000, 30000, true);
         sched_set_expected(poll_job, true);
 
-        int slow_i = 0, raw_i = 0, slow_passes = 0;
+        int slow_i = 0;
         int64_t last_dtc = 0, last_rv = 0;
         int consecutive_fail = 0;
         int64_t last_ok = esp_timer_get_time();
@@ -1093,7 +1136,7 @@ static void obd_task(void *arg)
 
         while (s_link_up && !s_halt && !s_explore_req) {
             sched_begin(poll_job);
-            if (strcmp(s_cur_header, s_poll_header) != 0) set_header(s_poll_header);   /* the DTC read below goes to every computer */
+            poll_address();
             bool any_ok = false;
             any_ok |= poll_fast(fast, nf);
             /* a few slow PIDs per cycle, round robin; custom PIDs share the rotation */
@@ -1109,16 +1152,8 @@ static void obd_task(void *arg)
                     any_ok |= ok;
                 }
                 else poll_custom(idx - ns);
-                if (slow_i % total_slow == 0) slow_passes++;
             }
-            if (strcmp(s_cur_header, s_poll_header) != 0) set_header(s_poll_header);
-            /* raw-only PIDs: one per cycle, only every Nth pass, so the fast loop stays quick */
-            if (nr > 0 && slow_passes % RAW_EVERY_SLOW_PASSES == 0 && (slow_i % SLOW_PER_CYCLE) == 0) {
-                uint8_t b[32];
-                char hex[80];
-                uint8_t pid = raw[(raw_i++) % nr];
-                if (query_pid(pid, b, sizeof b, hex, sizeof hex) > 0) sdlog_write_raw(pid, hex);
-            }
+            poll_address();
             if (!s_link_up || s_halt) { sched_end(poll_job); break; }   /* every exit ends the run, or the watchdog stays subscribed */
 
             int64_t now = esp_timer_get_time();
@@ -1131,6 +1166,7 @@ static void obd_task(void *arg)
             }
             if (now - last_dtc > (int64_t)remote_config_get()->dtc_interval_s * 1000000LL) {
                 if (strcmp(s_cur_header, s_default_header) != 0) set_header(s_default_header);   /* codes from every computer */
+                rx_filter(false);
                 poll_dtcs();
                 last_dtc = now;
             }
@@ -1266,7 +1302,8 @@ uint32_t elm_link_epoch(void) { return s_link_epoch; }
 
 void elm_link_summary(char *out, size_t n)
 {
-    snprintf(out, n, "Link OK: polling %s", s_poll_header[0] ? s_poll_header : "all computers");
+    if (s_rx_id[0]) snprintf(out, n, "Link OK: polling %s, replies from %s", s_poll_header, s_rx_id);
+    else snprintf(out, n, "Link OK: polling %s", s_poll_header[0] ? s_poll_header : "all computers");
 }
 
 void elm_init(void)

@@ -29,7 +29,7 @@ The firmware uses the fuel estimate only when the car reports neither a fuel-rat
 ## Where the answers appear
 
 - Page 5 of the board shows what the model sees and its three estimates for the newest window.
-- Every row adds one line to the drive's `sNNNNNN.ml.csv` file on the SD card. The columns are `window_seq`, `start_ms`, `end_ms`, `model`, `manoeuvre`, `p_stopped`, `p_braking`, `p_accelerating`, `p_cruising`, `est_brake_pressure_bar`, `est_flywheel_torque_nm`, `est_fuel_rate_lph`, `latency_us`, `queue_ms` and `model_name` (`ev` or `rev`), followed by the R.E.V columns, empty with E.V. The `p_` columns are the class probabilities. The `model` column holds the first 12 hex digits of the model file's hash, so every answer can be traced to the exact weights. [CONFIGURATION.md](CONFIGURATION.md) has the rest of the file layout.
+- Every row adds one line to the drive's `sNNNNNN.ml.csv` file on the SD card. The columns are `window_seq`, `start_ms`, `end_ms`, `model`, `manoeuvre`, `p_stopped`, `p_braking`, `p_accelerating`, `p_cruising`, `est_brake_pressure_bar`, `est_flywheel_torque_nm`, `est_fuel_rate_lph`, `latency_us`, `queue_ms` and `model_name` (`ev` or `rev`), followed by the R.E.V fuel columns (`fuel_label_lph`, `est_fuel_prior_lph`, `est_fuel_rev_lph`, `phys_lph`, `phys_k`, `rev_commits`, `rev_resets`, `fuel_cal`, `pass2_us`), empty with E.V on the S3. The `p_` columns are the class probabilities. The `model` column holds the first 12 hex digits of the model file's hash, so every answer can be traced to the exact weights. [CONFIGURATION.md](CONFIGURATION.md) has the rest of the file layout.
 
 ## Scores
 

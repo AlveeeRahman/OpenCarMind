@@ -90,12 +90,6 @@ static bool s_col_on[F_COUNT];
 static bool s_header_written;
 static bool csv_has_rows(const char *path);
 #endif
-static FILE    *s_raw;
-static char     s_raw_path[96];
-static uint64_t s_raw_bytes, s_raw_synced;
-static FILE    *s_pat;
-static char     s_pat_path[96];
-static uint64_t s_pat_bytes, s_pat_synced;
 static FILE    *s_ml;                         /* on-board model outputs, one line per window (sNNNNNN.ml) */
 static char     s_ml_path[96];
 static uint64_t s_ml_bytes, s_ml_synced;
@@ -267,8 +261,6 @@ static void meta_flush_locked(void)
 static void sync_all_locked(void)
 {
     if (s_csv) { fflush(s_csv); fsync(fileno(s_csv)); s_synced = s_bytes; }
-    if (s_raw) { fflush(s_raw); fsync(fileno(s_raw)); s_raw_synced = s_raw_bytes; }
-    if (s_pat) { fflush(s_pat); fsync(fileno(s_pat)); s_pat_synced = s_pat_bytes; }
     if (s_ml)  { fflush(s_ml);  fsync(fileno(s_ml));  s_ml_synced = s_ml_bytes; }
     meta_flush_locked();                       /* keeps the JSON row count current */
     save_clock_locked();
@@ -334,7 +326,7 @@ static esp_err_t open_session_locked(void)
     s_rows = 0;
     s_bytes = s_synced = strlen(CSV_HEADER);
 #endif
-    s_raw_bytes = s_raw_synced = s_pat_bytes = s_pat_synced = s_ml_bytes = s_ml_synced = 0;
+    s_ml_bytes = s_ml_synced = 0;
     s_last_sync_ms = esp_timer_get_time() / 1000;
 
 
@@ -721,8 +713,6 @@ void sdlog_end_drive(void)
     else cJSON_AddNumberToObject(s_meta, "ended_uptime_ms", (double)(esp_timer_get_time() / 1000));
     sync_all_locked();
     if (s_csv) { fclose(s_csv); s_csv = NULL; }
-    if (s_raw) { fclose(s_raw); s_raw = NULL; }
-    if (s_pat) { fclose(s_pat); s_pat = NULL; }
     if (s_ml)  { fclose(s_ml);  s_ml = NULL; }
     s_open = false;
     uint32_t id = s_session, rows = s_rows;
@@ -860,51 +850,7 @@ void sdlog_write_row(const obd_values_t *v)
     STATUS_UNLOCK();
 }
 
-void sdlog_write_raw(uint8_t pid, const char *hex)
-{
-    if (!s_ok) return;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (!s_open) { xSemaphoreGive(s_lock); return; }
-    if (!s_raw) {
-        SDLOG_DRIVE_PATH(s_raw_path, "/s%06lu.raw", (unsigned long)s_session);
-        s_raw = fopen(s_raw_path, "a");
-        if (s_raw) { fputs("uptime_ms,pid,hex\n", s_raw); s_raw_bytes = 18; }
-    }
-    if (s_raw) {
-        int n = fprintf(s_raw, "%lld,01%02X,%s\n", (long long)(esp_timer_get_time() / 1000), pid, hex);
-        if (n > 0) { s_raw_bytes += n; s_unsaved = true; }
-    }
-    xSemaphoreGive(s_lock);
-}
-
 void sdlog_set_window_seq(uint32_t seq) { s_window_seq = seq; }
-
-void sdlog_write_pattern_window(uint32_t window_seq, int64_t start_ms, int64_t end_ms, uint16_t samples, int pattern_id,
-                                float dist, float novelty, bool spawned, const char *sax_rpm, const char *sax_speed,
-                                const float *features, int nfeatures)
-{
-    if (!s_ok) return;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (!s_open) { xSemaphoreGive(s_lock); return; }
-    if (!s_pat) {
-        SDLOG_DRIVE_PATH(s_pat_path, "/s%06lu.pat", (unsigned long)s_session);
-        s_pat = fopen(s_pat_path, "a");
-        if (s_pat) {
-            int h = fprintf(s_pat, "window_seq,start_ms,end_ms,samples,pattern_id,dist,novelty,spawned,sax_rpm,sax_speed");
-            for (int i = 0; i < nfeatures; i++) h += fprintf(s_pat, ",f%d", i);
-            h += fprintf(s_pat, "\n");
-            s_pat_bytes = h > 0 ? h : 0;
-        }
-    }
-    if (s_pat) {
-        int n = fprintf(s_pat, "%lu,%lld,%lld,%u,%d,%.3f,%.3f,%d,%s,%s", (unsigned long)window_seq, (long long)start_ms,
-                        (long long)end_ms, samples, pattern_id, dist, novelty, spawned ? 1 : 0, sax_rpm, sax_speed);
-        for (int i = 0; i < nfeatures; i++) n += fprintf(s_pat, ",%.4g", features[i]);
-        n += fprintf(s_pat, "\n");
-        if (n > 0) { s_pat_bytes += n; s_unsaved = true; }
-    }
-    xSemaphoreGive(s_lock);
-}
 
 void sdlog_write_ml_line(const char *header, const char *line)
 {
@@ -1043,8 +989,6 @@ static esp_err_t format_drive_store(uint32_t *free_kb, int *kept_files, char *wh
     xSemaphoreTake(s_lock, portMAX_DELAY);
     meta_flush_locked();
     if (s_csv) { fclose(s_csv); s_csv = NULL; }
-    if (s_raw) { fclose(s_raw); s_raw = NULL; }
-    if (s_pat) { fclose(s_pat); s_pat = NULL; }
     if (s_ml) { fclose(s_ml); s_ml = NULL; }
     s_open = false;                                   /* the next drive opens a new session, on the formatted NAND */
     esp_err_t err = nand_store_format(why, why_n);
@@ -1101,8 +1045,6 @@ esp_err_t sdlog_format_storage(uint32_t *free_kb, int *kept_files, char *why, si
     xSemaphoreTake(s_lock, portMAX_DELAY);
     meta_flush_locked();
     if (s_csv) { fclose(s_csv); s_csv = NULL; }
-    if (s_raw) { fclose(s_raw); s_raw = NULL; }
-    if (s_pat) { fclose(s_pat); s_pat = NULL; }
     if (s_ml) { fclose(s_ml); s_ml = NULL; }
     s_open = false;                                   /* its files go with the format: the next drive opens a new session */
     DIR *d = opendir(SDLOG_DIR);
@@ -1174,7 +1116,7 @@ void sdlog_quiesce_for_reset(void)
     s_quiesced = true;
     if (s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(1500)) == pdTRUE) {
         meta_flush_locked();
-        FILE *open_files[] = {s_csv, s_raw, s_pat, s_ml};
+        FILE *open_files[] = {s_csv, s_ml};
         for (size_t i = 0; i < sizeof open_files / sizeof open_files[0]; i++)
             if (open_files[i]) { fflush(open_files[i]); fsync(fileno(open_files[i])); }
         s_ok = false;
@@ -1192,8 +1134,6 @@ void sdlog_prepare_sleep(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     meta_flush_locked();
     if (s_csv) { fflush(s_csv); fsync(fileno(s_csv)); fclose(s_csv); s_csv = NULL; }
-    if (s_raw) { fflush(s_raw); fsync(fileno(s_raw)); fclose(s_raw); s_raw = NULL; }
-    if (s_pat) { fflush(s_pat); fsync(fileno(s_pat)); fclose(s_pat); s_pat = NULL; }
     if (s_ml) { fflush(s_ml); fsync(fileno(s_ml)); fclose(s_ml); s_ml = NULL; }
 #if BOARD_HAS_SD
     esp_vfs_fat_sdcard_unmount(CONFIG_SDLOG_MOUNT_POINT, s_card);
@@ -1422,7 +1362,7 @@ bool sdlog_stop_close(uint32_t timeout_ms)
         else cJSON_AddNumberToObject(s_meta, "ended_uptime_ms", (double)(esp_timer_get_time() / 1000));
         sync_all_locked();
     }
-    FILE **files[] = {&s_csv, &s_raw, &s_pat, &s_ml};
+    FILE **files[] = {&s_csv, &s_ml};
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
         if (*files[i]) { fflush(*files[i]); fsync(fileno(*files[i])); fclose(*files[i]); *files[i] = NULL; }
     if (rows == 0) {                               /* a session with no rows yet: header-only files, not a drive */

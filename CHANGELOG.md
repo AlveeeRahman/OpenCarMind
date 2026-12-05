@@ -13,6 +13,9 @@ Release candidate for both boards, on the `release/2.6` branch: 2.6.0 for the ES
 - **Faster polling on CAN cars**: up to six PIDs per request (SAE J1979), with each PID's length learnt at the start of the drive. A reply that does not split cleanly falls back to one PID per request; three such replies turn batching off for the rest of the drive.
 - **RAM governor**: when free internal RAM or its largest block runs low, the board postpones the protocol and computer search started from the screen, and skips that Wi-Fi clock round, instead of failing them.
 - **Wi-Fi for the clock only, and quieter**: the scan listens for beacons and sends no probe requests, the time request carries no User-Agent, and the link drops as soon as the time is set.
+- **No false fault codes.** When more than one computer answers "no codes" to Mode 03, 07 or 0A, each answer is now read on its own: a count of 0, an empty reply and 00 00 padding give no codes, the mode byte (43, 47, 4A) is never read as a code, and a code reported by two computers is listed once. Before, two "no codes" answers were read as C0300, C0700 and C0A00 and the Faults app showed them.
+- **Engine-only replies when the engine answers broadcast only.** Some engines answer the broadcast address (7DF) but never their own (7E0). The poll then stays on 7DF and the adapter shows only the engine's replies (ELM327 `AT CRA`, checked with the engine's 0100 list and 010C, removed again for fault codes and for custom PIDs with their own header). Before, the board read whichever computer answered first, so the supported-PID list and values could come from the wrong computer. The session JSON's `poll_ecu` gains `rx_filter`.
+- **Only what the features need.** PIDs without a decoder are no longer polled or written to a `.raw` file (`OBD_RAW_EVERY_PASSES` is gone), and the pattern layer no longer writes a `.pat` file; its windows still feed the model and `patterns.json` is kept.
 - **USB door**: while a paired desktop works the door, the board's logs drop to warnings so no log line lands inside a long reply; normal logging returns 30 s after the last door command.
 
 ### ESP32-S3 board
@@ -20,12 +23,12 @@ Release candidate for both boards, on the `release/2.6` branch: 2.6.0 for the ES
 - **Learning unchanged from 2.5.** CarMind R.E.V stays 6e6d698c44c5 and learns as in 2.5.x: its fuel estimate and airflow constant, plus the tank size and the fill-up calibration with either model. A learned state saved by 2.5.x keeps loading. REV-SeOL is not part of the S3 build.
 - Screen updates on a fixed cadence: class every 5 s, estimates every 2 s.
 - The info page shows the model year instead of the VIN.
-- Internal RAM: DIRAM free 87,290 bytes (`main`: 87,786). App image 3,174,656 bytes (`main`: 3,170,512). Battery, brake and Health features are not built for the S3.
+- Internal RAM: DIRAM free 87,514 bytes (`main`: 87,786). App image 3,174,976 bytes (`main`: 3,170,512). Battery, brake and Health features are not built for the S3.
 
 ### ESP-Mosaico (ESP32-S31), OpenCarMind EdgeOS 2.6.0
 
 - **REV-SeOL: R.E.V and E.V keep learning your car.** The Edge-SeOL learner runs on the loaded model's `z` output and adapts the class, torque and fuel answers to the car in use, with no labels from a person. R.E.V is bdcf1bb83f01 and E.V is 4d63101baeda, both with `z`. One saved state per car and per model, named by a hash of the VIN, saved every 5 minutes, at the end of a drive and at power-off. **The Edge-SeOL learning model ships as a compiled library for now and will be published and open sourced soon.** Everything else stays MIT source. At start-up the board checks that the library and its header agree, and says so if they do not.
-- **One event per drive when the learner is not running**, with the model and the reason (no `z` output, safe mode, car not identified), so a drive without learning is visible in the event log and not only in the ML CSV.
+- **One event per drive when the learner is not running**, with the model and the reason (no `z` output, safe mode, car not identified), so a drive without learning is visible in the event log.
 - **Cars without a VIN**: the learned state is keyed on a hash of the calibration ID and CVN (Mode 09 PIDs 04 and 06). Older engines without a CVN can opt in to a key from the calibration ID, the protocol and the supported PIDs (`"legacy_calid": true` in `config.json`, or `CONFIG_OCM_LEGACY_CALID`). A car that cannot be identified drives with the generic models and no per-car learning, so two cars without a VIN never share a learned state.
 - **13 apps, was 17.** A new Powertrain app shows engine and fuel together (economy, fuel rate, trip fuel, torque, rpm, coolant) in place of Fuel, Trip and Engine. The AI app covers R.E.V and E.V in place of their two apps; its AI SEES and AI ESTIMATES cards sit in a left column. The Learning app shows what REV-SeOL learns on each model in this car (learners and lessons, driving style, fuel rate, engine torque), beside the air constant and the fuel tank.
 - **Drive is the main window**: a live page one swipe right of Home, outside the app grid. The grid pages are titled Learning and live, Car and safety, and Board and settings.
@@ -35,9 +38,11 @@ Release candidate for both boards, on the `release/2.6` branch: 2.6.0 for the ES
 - **Settings**: a new Clear health notifications entry; the Home apps order moved to the end of the list.
 - **Look and motion**: icons are now Lucide v1.66.0 (ISC; see THIRD_PARTY_NOTICES.md); status words sit on a tinted fill instead of an outline; bars glide to a new reading (not while the board is slowing the screen) and pressed controls shrink by 1 px.
 - The economy tile follows the units: mpg (US or UK) where those are chosen.
+- **ML CSV without research columns**: the 19 REV-SeOL columns (the frozen model's `rev_*` shadow values and the learner's `seol_*` state) are no longer written. The file and its other columns stay.
+- **Battery log off**: the `bNNNNNN.csv` battery log, kept for training data, is off by default (`CONFIG_OCM_BAT_LOG`). Battery health and the battery screens do not use it.
 - **Drive CSV per car**: a column whose PID the car does not report is left out of that drive's header; the session JSON lists the omitted columns (`csv_columns_omitted`). The S3 keeps the full header.
 - **Wi-Fi privacy**: besides the passive scan, each clock round uses a random MAC and no host name, and a Forget asked during a round waits until the radio is free.
-- Internal RAM: DIRAM free 302,026 bytes (EdgeOS 2.1.0 on `main`: 304,706). App image 4,916,896 bytes (`main`: 4,858,944).
+- Internal RAM: DIRAM free 302,274 bytes (EdgeOS 2.1.0 on `main`: 304,706). App image 4,913,776 bytes (`main`: 4,858,944).
 
 ### Not in 2.6.0
 

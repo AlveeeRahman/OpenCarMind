@@ -72,17 +72,6 @@ menu "OBD Logger Configuration"
         config OBD_DTC_INTERVAL_S
             int "Read MIL status and DTCs every N seconds"
             default 60
-        config OBD_RAW_EVERY_PASSES
-            int "Sample PIDs without a decoder every N passes through the slow list"
-            range 1 100
-            default 10
-            help
-                Supported PIDs that the firmware cannot decode are logged raw
-                (uptime, PID, hex) in the session's .raw file. Raw sampling takes
-                one request per polling cycle during every Nth pass, so a lower
-                number samples more often and slows the main rows a little.
-                Newer cars report many PIDs without a decoder, so lower this if
-                you want more of them.
         config OBD_ELM_TIMEOUT_MS
             int "Per-command response timeout (ms)"
             default 2500
@@ -287,8 +276,9 @@ menu "OBD Logger Configuration"
         config OCM_BAT_LOG
             bool "Battery log for training data on the NAND (bNNNNNN.csv, one row every 10 s)"
             depends on OCM_BAT_EST && OCM_NAND_LOGS
-            default y
+            default n
             help
+                Off in public firmware: no on-board feature reads it, it is collected for training only.
                 V, I, average I, T, the gauge's SoC and remaining capacity, the estimator's SoC, SoH and mode, every
                 10 s, in a numbered ring of files in obd/bat on the NAND. The board task writes them (the worker never
                 touches storage) and skips them while storage is busy or nearly full. The desktop app lists them with

@@ -158,7 +158,7 @@ class PatternC:
 
 
 def pat_line(r):
-    # main/sdlog.c sdlog_write_pattern_window()
+    # the .pat line firmware up to 2.5 wrote (sdlog_write_pattern_window); 2.6.0 no longer writes .pat files
     s = (f"{r['window_seq']},{r['start_ms']},{r['end_ms']},{r['samples']},{r['pattern_id']},"
          f"{float(r['dist']):.3f},{float(r['novelty']):.3f},{1 if r['spawned'] else 0},{r['sax_rpm']},{r['sax_speed']}")
     return s + "".join(f",{float(v):.4g}" for v in r["features"]) + "\n"

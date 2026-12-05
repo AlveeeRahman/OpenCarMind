@@ -1,6 +1,7 @@
 /* Host unit tests for the pure-C modules: formula evaluator, custom PID loader, DTC decoding, fault engine.
  * Build and run:  make -C tests/host   (needs clang or gcc). */
 #include "ecu_select.h"
+#include "obd_gate.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -518,6 +519,75 @@ static void test_ecu_select(void)
     CHECK(ecu_search_summary("A6", e, ok, 2, 0, t, sizeof t) == 7 && t[7] == 0);
 }
 
+/* Replies shaped like a car whose engine and a second computer both answer the broadcast DTC requests with
+   "no codes" (headers off, spaces off, one line per computer). Synthetic: no timestamps, VIN or place. */
+static void test_dtc_reply(void)
+{
+    char s[64];
+    /* two computers, no codes: was read as C0300 / C0700 / C0A00 (the echo byte decoded as a code) */
+    CHECK(dtc_parse_reply("4300\r4300\r", 0x43, true, s, sizeof s) == 0 && s[0] == 0);
+    CHECK(dtc_parse_reply("4700\n4700", 0x47, true, s, sizeof s) == 0 && s[0] == 0);
+    CHECK(dtc_parse_reply("4A00\r\n4A00\r\n", 0x4A, true, s, sizeof s) == 0 && s[0] == 0);
+    CHECK(dtc_parse_reply("4300", 0x43, true, s, sizeof s) == 0 && s[0] == 0);              /* one computer */
+    CHECK(dtc_parse_reply("43 00\r43 00", 0x43, true, s, sizeof s) == 0 && s[0] == 0);       /* spaces on */
+    /* empty, NO DATA, junk, a count of 0 with padding, 00 00 pairs */
+    CHECK(dtc_parse_reply("", 0x43, true, s, sizeof s) == 0 && s[0] == 0);
+    CHECK(dtc_parse_reply("NO DATA", 0x43, true, s, sizeof s) == 0 && s[0] == 0);
+    CHECK(dtc_parse_reply(NULL, 0x43, true, s, sizeof s) == 0 && s[0] == 0);
+    CHECK(dtc_parse_reply("SEARCHING...\r4300", 0x43, true, s, sizeof s) == 0 && s[0] == 0);
+    CHECK(dtc_parse_reply("430000000000", 0x43, true, s, sizeof s) == 0 && s[0] == 0);
+    CHECK(dtc_parse_reply("43000000000000", 0x43, false, s, sizeof s) == 0 && s[0] == 0);   /* K-line: 3 empty pairs */
+    /* the wrong mode's echo is not this mode's answer */
+    CHECK(dtc_parse_reply("4701030000", 0x43, true, s, sizeof s) == 0 && s[0] == 0);
+    /* real codes still decode; a count limits the pairs read */
+    CHECK(dtc_parse_reply("4302030001710000", 0x43, true, s, sizeof s) == 2 && strcmp(s, "P0300 P0171") == 0);
+    CHECK(dtc_parse_reply("430103000171", 0x43, true, s, sizeof s) == 1 && strcmp(s, "P0300") == 0);
+    CHECK(dtc_parse_reply("4300\r430142200000", 0x43, true, s, sizeof s) == 1 && strcmp(s, "C0220") == 0);
+    /* the same code from two computers is listed once; different codes are merged */
+    CHECK(dtc_parse_reply("43010300\r43010300", 0x43, true, s, sizeof s) == 1 && strcmp(s, "P0300") == 0);
+    CHECK(dtc_parse_reply("43010300\r4302030001A1", 0x43, true, s, sizeof s) == 2 && strcmp(s, "P0300 P01A1") == 0);
+    /* K-line / J1850: no count byte, three pairs per line, one line per computer */
+    CHECK(dtc_parse_reply("43030001710000\r43030000000000", 0x43, false, s, sizeof s) == 2 && strcmp(s, "P0300 P0171") == 0);
+    /* CAN multi-frame: frame length, then numbered frames; bytes past the length are padding */
+    CHECK(dtc_parse_reply("00C\r0:430503000171\r1:C1230123020200\r2:00000000000000", 0x43, true, s, sizeof s) == 5 &&
+          strcmp(s, "P0300 P0171 U0123 P0123 P0202") == 0);
+    CHECK(dtc_parse_reply("00A\r0: 43 04 03 00 01 71\r1: 01 23 02 02 00 00 00\r4300", 0x43, true, s, sizeof s) == 4 &&
+          strcmp(s, "P0300 P0171 P0123 P0202") == 0);
+    /* a long list stops at the buffer, never past it */
+    char small[8];                                                           /* room for one code */
+    CHECK(dtc_parse_reply("4303030001710123", 0x43, true, small, sizeof small) == 1 && strcmp(small, "P0300") == 0);
+
+    /* what the Faults app is given for this car: no codes, so it shows no faults */
+    char d[64], pnd[64], perm[64];
+    dtc_parse_reply("4300\r4300", 0x43, true, d, sizeof d);
+    dtc_parse_reply("4700\r4700", 0x47, true, pnd, sizeof pnd);
+    dtc_parse_reply("4A00\r4A00", 0x4A, true, perm, sizeof perm);
+    fault_report_t r;
+    fault_engine_reset();
+    fault_engine_analyse(d, pnd, perm, false, &r);
+    CHECK(r.n == 0 && strcmp(r.insight, "No stored, pending or permanent codes") == 0);
+}
+
+/* The engine answers the broadcast 0100 but not its own address: the poll keeps 7DF with a receive filter on its id. */
+static void test_ecu_rx_filter(void)
+{
+    ecu_t e[8];
+    int n = ecu_parse_replies("7ED06410098180001\n7E8064100BE3EB811\n", false, e, 8);
+    CHECK(n == 2);
+    int i = ecu_pick_engine(e, n);
+    CHECK(i >= 0 && strcmp(e[i].resp_id, "7E8") == 0 && strcmp(e[i].req_hdr, "7E0") == 0);
+    char cmd[24];
+    CHECK(i >= 0 && ecu_rx_filter_cmd(&e[i], cmd, sizeof cmd) == 8 && strcmp(cmd, "ATCRA7E8") == 0);
+    CHECK(obd_req_allowed(cmd) && obd_req_allowed("ATAR"));   /* the read-only gate lets the filter through */
+    n = ecu_parse_replies("18DAF11E064100FFFFFFFE\n18DAF110064100BE3EA813\n", true, e, 8);
+    i = ecu_pick_engine(e, n);
+    CHECK(i >= 0 && ecu_rx_filter_cmd(&e[i], cmd, sizeof cmd) == 13 && strcmp(cmd, "ATCRA18DAF110") == 0);
+    ecu_t bad = {0};
+    snprintf(bad.resp_id, sizeof bad.resp_id, "7G8");
+    CHECK(ecu_rx_filter_cmd(&bad, cmd, sizeof cmd) == 0 && cmd[0] == 0);
+    CHECK(ecu_rx_filter_cmd(&e[0], cmd, 6) == 0 && cmd[0] == 0);             /* too small: nothing half-written */
+}
+
 int main(void)
 {
     test_power_state();
@@ -532,6 +602,8 @@ int main(void)
     test_dtc_decode();
     test_fault_engine();
     test_ecu_select();
+    test_dtc_reply();
+    test_ecu_rx_filter();
     printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

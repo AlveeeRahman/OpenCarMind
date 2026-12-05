@@ -101,3 +101,16 @@ size_t ecu_search_summary(const char *proto, const ecu_t *e, const bool *rpm_ok,
     if (k < cap) k += (size_t)snprintf(out + k, cap - k, "; use %s", pick >= 0 && pick < n ? e[pick].req_hdr : "all");
     return k < cap ? k : cap - 1;
 }
+
+size_t ecu_rx_filter_cmd(const ecu_t *e, char *out, size_t cap)
+{
+    if (!out || cap == 0) return 0;
+    out[0] = 0;
+    if (!e) return 0;
+    size_t L = strlen(e->resp_id);
+    if (L != 3 && L != 8) return 0;
+    for (size_t i = 0; i < L; i++) if (!isxdigit((unsigned char)e->resp_id[i])) return 0;
+    int n = snprintf(out, cap, "ATCRA%s", e->resp_id);
+    if (n < 0 || (size_t)n >= cap) { out[0] = 0; return 0; }
+    return (size_t)n;
+}

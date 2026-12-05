@@ -164,7 +164,7 @@ The reset test (`CONFIG_OCM_STORAGE_RESET_TEST`) is off in the release and never
 
 ## The 128 MB NAND
 
-The drive logs (`sNNNNNN.csv`, `.json`, `.pat`, `.ml.csv`, `.sum.json` and `drives.csv`) are written to the board's 128 MB SPI NAND, mounted at `/nand`. The flash FAT keeps the state files. NAND writes go over their own SPI bus and never turn the flash cache off, so a log write no longer stalls the screen or the other tasks the way a NOR flash write does.
+The drive logs (`sNNNNNN.csv`, `.json`, `.ml.csv`, `.sum.json` and `drives.csv`) are written to the board's 128 MB SPI NAND, mounted at `/nand`. The flash FAT keeps the state files. NAND writes go over their own SPI bus and never turn the flash cache off, so a log write no longer stalls the screen or the other tasks the way a NOR flash write does.
 
 - The NAND runs on SPI3 at 20 MHz with the Dhara flash translation layer (`espressif/spi_nand_flash` 1.4.4) and a FAT16 volume with two FAT copies.
 - A blank NAND is formatted at the first boot. A NAND that holds data but will not mount is never formatted on its own.

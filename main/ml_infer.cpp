@@ -415,29 +415,14 @@ static void ml_task(void *arg)
 {
     (void)arg;
     /* PSRAM, off the 6 KB stack: header, line and the R.E.V scratch */
-#if CONFIG_CARMIND_REV_AOL
-    EXT_RAM_BSS_ATTR static char header[1024];                   /* room for REV-SeOL's 19 columns */
-    EXT_RAM_BSS_ATTR static char line[1024];
-#else
     EXT_RAM_BSS_ATTR static char header[384];
     EXT_RAM_BSS_ATTR static char line[384];
-#endif
     snprintf(header, sizeof header, "window_seq,start_ms,end_ms,model,manoeuvre,p_%s,p_%s,p_%s,p_%s,"
              "est_brake_pressure_bar,est_flywheel_torque_nm,est_fuel_rate_lph,latency_us,queue_ms,"
              "model_name,fuel_label_lph,est_fuel_prior_lph,est_fuel_rev_lph,phys_lph,phys_k,rev_commits,rev_resets,fuel_cal,pass2_us\n",
              ML_CLASSES[0], ML_CLASSES[1], ML_CLASSES[2], ML_CLASSES[3]);
-#if CONFIG_CARMIND_REV_AOL
-    {
-        /* REV-SeOL: the row's manoeuvre and p_* are Edge-SeOL's answer, est_flywheel_torque_nm and est_fuel_rev_lph the
-           learned heads; the frozen model's values follow in rev_*, then Edge-SeOL's state: 19 columns. */
-        size_t L = strlen(header);
-        L += snprintf(header + L - 1, sizeof header - L + 1, ",rev_manoeuvre,rev_p_%s,rev_p_%s,rev_p_%s,rev_p_%s,rev_torque_nm,rev_fuel_lph,"
-                 "seol_judge_v1,seol_ready,seol_taught,seol_ctx,seol_trust,seol_kappa,seol_windows,seol_lessons,"
-                 "seol_fuel_taught,seol_fuel_lessons,seol_torque_taught,seol_torque_lessons,seol_us",
-                 ML_CLASSES[0], ML_CLASSES[1], ML_CLASSES[2], ML_CLASSES[3]) - 1;
-        snprintf(header + L, sizeof header - L, "\n");
-    }
-#endif
+    /* REV-SeOL (S31): the row's manoeuvre and p_* are Edge-SeOL's answer, est_flywheel_torque_nm and est_fuel_rev_lph the
+       learned heads. The frozen model's shadow values and the learner's internal state are not logged in public firmware. */
     for (;;) {
         size_t got = xMessageBufferReceive(s_mb, &s_run, sizeof s_run, pdMS_TO_TICKS(5000));
         if (got != sizeof s_run) {
@@ -479,7 +464,7 @@ static void ml_task(void *arg)
 #if CONFIG_CARMIND_REV_AOL
         if ((!rev || !s_car_known) && !s_aol_off_said) {
             /* Say once per drive why the learner is not running, with the model that is: a drive that silently runs
-               without REV-SeOL (another model, a file without z, safe mode) is otherwise only visible in the ML CSV. */
+               without REV-SeOL (another model, a file without z, safe mode) is otherwise invisible. */
             s_aol_off_said = true;
             const char *why = !s_z_ok ? "this model has no z output"
                             : (s_active != ML_MODEL_REV && !ML_EV_LEARNS) ? "it runs on R.E.V only on this board"
@@ -539,19 +524,13 @@ static void ml_task(void *arg)
 #endif
 #if CONFIG_CARMIND_REV_AOL
         /* REV-SeOL: the learners on R.E.V's own outputs; its class, torque and learned fuel replace R.E.V's from here on.
-           The frozen values go to the CSV's rev_* columns. Brake pressure and the pass-1 fuel stay R.E.V's. */
-        float p0[ML_N_CLASSES], tq0 = e[1];
-        int best0 = best;
-        memcpy(p0, p, sizeof p0);
+           Brake pressure and the pass-1 fuel stay R.E.V's. */
         bool aol = false;
         aol_out_t ao = {};
-        uint32_t aol_us = 0;
         if (rev && s_aol_abi_ok && s_car_known) {
-            int64_t ta = esp_timer_get_time();
+            aol = true;
             aol_glue_window(p, e, fuel2, s_z1, s_z2, s_run.aol_judge, s_run.rev.label_ok ? s_run.rev.label_lph : -1.0f,
                             s_run.rev.tq_ok ? s_run.rev.tq_nm : NAN, s_run.end_ms, &ao);
-            aol_us = (uint32_t)(esp_timer_get_time() - ta);
-            aol = true;
             best = 0;
             for (int k = 0; k < ML_N_CLASSES; k++) { p[k] = ao.s[k]; if (p[k] > p[best]) best = k; }   /* REV-SeOL shown */
             e[1] = ao.torque_nm;
@@ -571,24 +550,6 @@ static void ml_task(void *arg)
         } else {
             n += snprintf(line + n, sizeof line - n, ",,,,,,,%.4f,\n", cal);
         }
-#if CONFIG_CARMIND_REV_AOL
-        if (n > 0 && n < (int)sizeof line) {
-            if (line[n - 1] == '\n') n--;                             /* the REV-SeOL columns go before the newline */
-            if (aol) {
-                aol_info_t ai;
-                aol_glue_info(&ai);
-                n += snprintf(line + n, sizeof line - n, ",%s,%.4f,%.4f,%.4f,%.4f,%.2f,%.2f,%s,%d,%d,%d,%.3f,%.3f,%lu,%lu,%d,%lu,%d,%lu,%lu",
-                              ML_CLASSES[best0], p0[0], p0[1], p0[2], p0[3], tq0, fuel2,
-                              s_run.aol_judge >= 0 ? ML_CLASSES[s_run.aol_judge] : "", ao.s_ready, ao.s_taught, ao.s_ctx,
-                              (double)ao.s_rho, (double)ao.s_kappa, (unsigned long)ai.windows, (unsigned long)ai.seol_updates,
-                              ao.fuel_taught, (unsigned long)ai.fuel_updates, ao.torque_taught, (unsigned long)ai.torque_updates,
-                              (unsigned long)aol_us);
-                n += snprintf(line + n, sizeof line - n, "\n");
-            } else {
-                n += snprintf(line + n, sizeof line - n, ",,,,,,,,,,,,,,,,,,,\n");
-            }
-        }
-#endif
         sdlog_write_ml_line(header, line);
         cpu_monitor_add_ai_us(us + us2);
 #if CONFIG_CARMIND_ML_SYNTH_TEST

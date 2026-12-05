@@ -71,13 +71,6 @@ void sdlog_meta_set_custom(size_t idx, const char *cmd, const char *name, const 
 /* Sets (or replaces) one top-level key of the session JSON to a JSON value given as text; invalid JSON is ignored. */
 void sdlog_meta_set_json(const char *key, const char *json);
 
-/* Raw hex of a supported PID the firmware does not decode: appended to sNNNNNN.raw as "uptime_ms,01XX,HEX". */
-void sdlog_write_raw(uint8_t pid, const char *hex);
-
-/* Pattern layer files: one line per closed window in sNNNNNN.pat; the k-means model in /sdcard/obd/patterns.json. */
-void sdlog_write_pattern_window(uint32_t window_seq, int64_t start_ms, int64_t end_ms, uint16_t samples, int pattern_id,
-                                float dist, float novelty, bool spawned, const char *sax_rpm, const char *sax_speed,
-                                const float *features, int nfeatures);
 void sdlog_set_window_seq(uint32_t seq);
 /* On-board model outputs: one line per window in sNNNNNN.ml.csv; header is written when the file is first opened. */
 void sdlog_write_ml_line(const char *header, const char *line);         /* value written into the CSV window_seq column */

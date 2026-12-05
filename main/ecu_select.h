@@ -28,3 +28,10 @@ int ecu_pick_engine(const ecu_t *e, int n);
 /* One line for the screen: protocol, each computer and whether it answered RPM on its own address, the address used.
    Example "A6: 7E8 rpm, 7E9 -; use 7E0". pick < 0 = none. Returns the length. */
 size_t ecu_search_summary(const char *proto, const ecu_t *e, const bool *rpm_ok, int n, int pick, char *out, size_t cap);
+
+/* Some engines answer only broadcast requests: every physical request gets NO DATA (seen on a car where 0100 to 7DF is
+   answered by 7E8 and 7ED and 0100 to 7E0 never is). The poll then stays on the broadcast header and asks the adapter to show
+   only the engine's replies with the CAN receive filter (ELM327 datasheet, CRA: "force the IC to only accept responses
+   addressed to" that id; AT AR turns it off). Nothing extra goes to the car. Writes "ATCRA7E8" or "ATCRA18DAF110" for
+   the computer's reply id. Returns the length, 0 when the id is not 3 or 8 hex digits. */
+size_t ecu_rx_filter_cmd(const ecu_t *e, char *out, size_t cap);

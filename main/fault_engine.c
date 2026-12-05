@@ -184,6 +184,93 @@ int dtc_bytes_to_string(const uint8_t *b, int n, char *out, size_t out_sz)
     return count;
 }
 
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+/* Codes are five characters joined by single spaces, so a five-character match can only be a whole code. */
+static bool code_listed(const char *list, const char *code) { return strstr(list, code) != NULL; }
+
+/* One computer's answer: the echo, on CAN the count, then code pairs. Appends codes not yet listed. */
+static int dtc_message(const uint8_t *m, size_t n, uint8_t echo, bool can, char *out, size_t out_sz, size_t *used)
+{
+    static const char pfx[4] = {'P', 'C', 'B', 'U'};
+    if (n < 1 || m[0] != echo) return 0;
+    size_t i = 1, end = n;
+    if (can) {
+        if (n < 2) return 0;
+        size_t want = 2 + 2 * (size_t)m[1];
+        if (want < end) end = want;                       /* bytes past the count are padding */
+        i = 2;
+    }
+    int added = 0;
+    for (; i + 1 < end; i += 2) {
+        if (m[i] == 0 && m[i + 1] == 0) continue;
+        char code[8];
+        snprintf(code, sizeof code, "%c%X%X%X%X", pfx[m[i] >> 6], (m[i] >> 4) & 3, m[i] & 0xF, m[i + 1] >> 4, m[i + 1] & 0xF);
+        if (code_listed(out, code)) continue;
+        if (*used + 6 >= out_sz) break;
+        *used += (size_t)snprintf(out + *used, out_sz - *used, "%s%s", *used ? " " : "", code);
+        added++;
+    }
+    return added;
+}
+
+int dtc_parse_reply(const char *resp, uint8_t echo, bool can, char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0) return 0;
+    out[0] = 0;
+    if (!resp) return 0;
+    uint8_t msg[128];
+    size_t mlen = 0, want = 0, used = 0;
+    bool multi = false, odd = false;
+    int count = 0;
+#define DTC_FLUSH()                                                                                      \
+    do {                                                                                                 \
+        size_t len_ = (multi && want && want < mlen) ? want : mlen;                                      \
+        if (len_) count += dtc_message(msg, len_, echo, can, out, out_sz, &used);                         \
+        mlen = 0; multi = false; want = 0; odd = false;                                                  \
+    } while (0)
+    for (const char *line = resp; *line;) {
+        size_t L = strcspn(line, "\r\n");
+        const char *colon = memchr(line, ':', L);
+        size_t i = colon ? (size_t)(colon - line) + 1 : 0, digits = 0;
+        bool hexline = true;
+        for (size_t k = i; k < L; k++) {
+            if (line[k] == ' ' || line[k] == '\t') continue;
+            if (hex_nibble(line[k]) < 0) { hexline = false; break; }
+            digits++;
+        }
+        if (hexline && digits) {
+            if (!colon && digits == 3) {                  /* "00A": a multi-frame answer of 0x00A bytes follows */
+                DTC_FLUSH();
+                multi = true;
+                for (size_t k = 0; k < L; k++) if (hex_nibble(line[k]) >= 0) want = want * 16 + (size_t)hex_nibble(line[k]);
+            } else {
+                if (!colon) DTC_FLUSH();                  /* a plain line is one computer's whole answer */
+                else if (!multi) { DTC_FLUSH(); multi = true; }
+                for (size_t k = i; k < L; k++) {
+                    int v = hex_nibble(line[k]);
+                    if (v < 0) continue;
+                    if (!odd) { if (mlen < sizeof msg) msg[mlen] = (uint8_t)(v << 4); odd = true; }
+                    else { if (mlen < sizeof msg) msg[mlen++] |= (uint8_t)v; odd = false; }
+                }
+                odd = false;
+                if (!colon) DTC_FLUSH();
+            }
+        }
+        line += L;
+        while (*line == '\r' || *line == '\n') line++;
+    }
+    DTC_FLUSH();
+#undef DTC_FLUSH
+    return count;
+}
+
 /* ------------------------------------------------------------------ session memory */
 static char s_seen[FAULT_MAX * 2][6];
 static int  s_seen_n;

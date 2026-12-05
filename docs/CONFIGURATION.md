@@ -10,8 +10,6 @@ The board writes everything under `/sdcard/obd/`.
 |---|---|
 | `sessions/sNNNNNN.csv` | one row per OBD poll cycle, 88 columns (see below) |
 | `sessions/sNNNNNN.ml.csv` | one line per model run (see below) |
-| `sessions/sNNNNNN.pat` | one row per closed 10 s pattern window |
-| `sessions/sNNNNNN.raw` | raw hex of supported PIDs the firmware has no decoder for |
 | `sessions/sNNNNNN.json` | session metadata: adapter, VIN, supported PIDs, trouble codes, counters |
 | `patterns.json` | the k-means pattern model, kept across drives |
 | `wifi.csv` | Wi-Fi networks to import (you create it) |
@@ -107,7 +105,6 @@ Fields the car does not support stay empty. `epoch_ms` is 0 until the clock has 
 | `OBD_POLL_INTERVAL_MS` | 200 | pause between polling cycles |
 | `OBD_SLOW_GROUP_EVERY` | 5 | poll slow PIDs every N cycles |
 | `OBD_DTC_INTERVAL_S` | 60 | read the warning light and codes every N seconds |
-| `OBD_RAW_EVERY_PASSES` | 10 | sample PIDs without a decoder every N passes through the slow list (1 to 100). Lower is more data and slower main rows. |
 | `OBD_ELM_TIMEOUT_MS` | 2500 | per-command timeout |
 | `SDLOG_MOUNT_POINT` | `/sdcard` | where the card mounts |
 | `SDLOG_FSYNC_EVERY_ROWS` | 25 | flush the CSV after at most N rows |
