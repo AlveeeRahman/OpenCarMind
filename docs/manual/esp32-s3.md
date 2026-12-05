@@ -155,6 +155,14 @@ Twelve extra engine fields and up to eight custom PIDs. A custom PID is an extra
 - **Pedal:** accelerator pedal position in %
 - **Odo:** the odometer in km
 
+Add an optional eighth column, ReplyBytes, to check the exact reply length
+for a row with a physical 11-bit CAN header. Count the positive service and
+PID or DID as part of the length. For example, an addressed coolant reply
+41053C has 3 bytes. The logger requires one matching reply and checks the
+order and size of numbered segments. If the check fails, the reading is
+unavailable. The adapter sends replies with headers off, so length checking
+alone cannot confirm which ECU answered.
+
 Below the fields are the recent events: Wi-Fi joined, clock set, and the "Safe to turn off" line.
 
 ### 4 · Faults

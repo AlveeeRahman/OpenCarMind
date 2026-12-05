@@ -114,6 +114,8 @@ static void write_example(const char *path)
           "#  ModePID  = mode + PID/DID in hex, e.g. 0133 (mode 01 PID 33) or 22F40C (mode 22 DID F40C)\n"
           "#  Formula  = A,B,C.. are reply data bytes; + - * / ( ) and {A:3} for bit 3 of A\n"
           "#  Header   = 0 for functional (broadcast) addressing, or an 11-bit CAN ECU id such as 7E0\n"
+          "# Optional ReplyBytes after Header: exact reply size in bytes, including service and PID/DID.\n"
+          "# ReplyBytes requires a physical 11-bit CAN header. Leave it empty for legacy parsing.\n"
           "# Tire pressure (TPMS) is manufacturer specific: look up your make's mode-22 DIDs and add them here.\n"
           "ModePID,Description,Min,Max,Units,Formula,Header\n"
           "0133,Baro,0,255,kPa,A,0\n"
@@ -151,29 +153,35 @@ size_t custom_pids_load(const char *path, custom_pid_t *out, size_t max)
     char line[200];
     size_t n = 0;
     while (n < max && fgets(line, sizeof line, f)) {
+        if (!strchr(line, '\n') && !feof(f)) {
+            int ch;
+            while ((ch = fgetc(f)) != EOF && ch != '\n') {}
+            continue;
+        }
         trim(line);
         if (!line[0] || line[0] == '#') continue;
         if (strncasecmp(line, "ModePID", 7) == 0) continue;
-        char *f7[7] = {0};
+        char *fields[8] = {0};
         int k = 0;
         char *p = line;
-        f7[k++] = p;
-        while (k < 7 && (p = strchr(p, ',')) != NULL) { *p++ = 0; f7[k++] = p; }
+        fields[k++] = p;
+        while (k < 8 && (p = strchr(p, ',')) != NULL) { *p++ = 0; fields[k++] = p; }
+        if (strchr(fields[k - 1], ',')) continue;
         if (k < 6) { ESP_LOGW(TAG, "skip malformed line: %s", line); continue; }
-        for (int i = 0; i < k; i++) trim(f7[i]);
+        for (int i = 0; i < k; i++) trim(fields[i]);
         custom_pid_t *c = &out[n];
         memset(c, 0, sizeof *c);
         /* reject, never truncate: a cut command is a different request, a cut header a different ECU */
-        if (strlen(f7[0]) >= sizeof c->cmd || strlen(f7[5]) >= sizeof c->formula ||
-            (k == 7 && strlen(f7[6]) >= sizeof c->header)) {
-            sys_event(EV_WARN, "Custom PID %.12s refused: a field is too long", f7[0]);
+        if (strlen(fields[0]) >= sizeof c->cmd || strlen(fields[5]) >= sizeof c->formula ||
+            (k >= 7 && strlen(fields[6]) >= sizeof c->header)) {
+            sys_event(EV_WARN, "Custom PID %.12s refused: a field is too long", fields[0]);
             continue;
         }
-        snprintf(c->cmd, sizeof c->cmd, "%s", f7[0]);
-        snprintf(c->name, sizeof c->name, "%s", f7[1]);
-        snprintf(c->unit, sizeof c->unit, "%s", f7[4]);
-        snprintf(c->formula, sizeof c->formula, "%s", f7[5]);
-        if (k == 7 && f7[6][0] && strcmp(f7[6], "0") != 0) snprintf(c->header, sizeof c->header, "%s", f7[6]);
+        snprintf(c->cmd, sizeof c->cmd, "%s", fields[0]);
+        snprintf(c->name, sizeof c->name, "%s", fields[1]);
+        snprintf(c->unit, sizeof c->unit, "%s", fields[4]);
+        snprintf(c->formula, sizeof c->formula, "%s", fields[5]);
+        if (k >= 7 && fields[6][0] && strcmp(fields[6], "0") != 0) snprintf(c->header, sizeof c->header, "%s", fields[6]);
         /* reply prefix: (mode + 0x40) followed by the PID digits */
         size_t L = strlen(c->cmd);
         if (L < 4 || L % 2 || !all_hex(c->cmd)) { ESP_LOGW(TAG, "bad ModePID %s", c->cmd); continue; }
@@ -182,6 +190,18 @@ size_t custom_pids_load(const char *path, custom_pid_t *out, size_t max)
         if (!read_only_service(c->cmd)) { sys_event(EV_WARN, "Custom PID %s refused: not a read-only service", c->cmd); continue; }
         size_t H = strlen(c->header);
         if (H && !((H == 3 || H == 6) && all_hex(c->header))) { sys_event(EV_WARN, "Custom PID header %s refused", c->header); continue; }
+        if (k == 8 && fields[7][0]) {
+            char *end;
+            long length = strtol(fields[7], &end, 10);
+            long header = strtol(c->header, NULL, 16);
+            long prefix_bytes = (long)(L / 2);
+            if (*end || length <= prefix_bytes || length > prefix_bytes + 64 ||
+                H != 3 || header > 0x7FF || header == 0x7DF) {
+                sys_event(EV_WARN, "Custom PID %s refused: invalid reply length or physical CAN header", c->cmd);
+                continue;
+            }
+            c->reply_bytes = (uint8_t)length;
+        }
         char m[3] = {c->cmd[0], c->cmd[1], 0};
         int mode = (int)strtol(m, NULL, 16) + 0x40;
         snprintf(c->prefix, sizeof c->prefix, "%02X%s", mode, c->cmd + 2);

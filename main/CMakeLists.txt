@@ -64,6 +64,7 @@ idf_component_register(
          "wifi_sync.c"
          "status_led.c"
          "custom_pids.c"
+         "elm_reply.c"
          "fault_engine.c"
          "pattern.c"
          "cpu_monitor.c"
