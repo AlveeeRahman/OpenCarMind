@@ -534,6 +534,36 @@ static void si_flush(void)
     portEXIT_CRITICAL(&s_mux);
     ESP_LOGI(TAG, "smart swipe state saved (%u B): %s", (unsigned)s_si_len, esp_err_to_name(e));
 }
+
+/* Settings > Smart swipe on or off: NVS "ocm_ui"/"si_use" (u8, missing = on), written by the board task like the model */
+static volatile int8_t s_si_use_req = -1;               /* -1 nothing waiting, 0 off, 1 on */
+
+void mosaico_si_use_request(bool on) { s_si_use_req = on ? 1 : 0; }
+
+bool mosaico_si_use_load(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 1;
+    if (nvs_open("ocm_ui", NVS_READONLY, &h) != ESP_OK) return true;
+    if (nvs_get_u8(h, "si_use", &v) != ESP_OK) v = 1;
+    nvs_close(h);
+    return v != 0;
+}
+
+static void si_use_flush(void)
+{
+    int8_t r = s_si_use_req;
+    if (r < 0) return;
+    s_si_use_req = -1;
+    nvs_handle_t h;
+    esp_err_t e = nvs_open("ocm_ui", NVS_READWRITE, &h);
+    if (e == ESP_OK) {
+        e = nvs_set_u8(h, "si_use", (uint8_t)r);
+        if (e == ESP_OK) e = nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "smart swipe %s saved: %s", r ? "on" : "off", esp_err_to_name(e));
+}
 #endif
 
 #if CONFIG_OCM_UI_METRICS
@@ -689,6 +719,7 @@ static void board_task(void *arg)
         settings_flush();
 #if CONFIG_OCM_SWIPE_INTENT
         si_flush();
+        si_use_flush();
 #endif
 #if CONFIG_OCM_UI_METRICS
         um_flush();

@@ -232,8 +232,8 @@ static uint32_t s_tsnap_us __attribute__((unused));                             
 static uint32_t s_render_max_us;
 #if CONFIG_OCM_SWIPE_INTENT
 /* smart swipe (swipe_intent.h, the block before the boot splash): Home's content generation and the Home picture's copy of
-   it, so a picture counts as current only if nothing on Home changed since it was taken; s_si_act = the learner acts on
-   the gesture in flight (arm A of the A/B test) */
+   it, so a picture counts as current only if nothing on Home changed since it was taken; s_si_act = the learner is used on
+   the gesture in flight (switch on and warm) */
 static uint32_t s_ui_mut, s_home_gen, s_home_pic_gen = UINT32_MAX;
 static bool s_si_act;
 static void si_touch(lv_indev_t *indev, bool pressed, int32_t x, int32_t y);
@@ -2417,17 +2417,21 @@ static void slide_attach(void) {}
 /* ---------- smart swipe: the swipe_intent learner on the launcher's tileview ----------
    Touch samples reach the learner from touch_read_cb (LVGL task, before LVGL processes them); it predicts the outcome
    (next / previous / stay) 40 ms after touch-down. Nothing here triggers an action: the tileview follows the finger 1:1
-   as before and LVGL alone picks the page. On the gestures the OS gate puts in the feature arm (A1) the firmware may only
+   as before and LVGL alone picks the page. The learner learns from every launcher gesture. When Settings > Smart swipe
+   is on (the default) and the learner is warm (si_use_state: SI_USE_ON), the firmware may only
      (a) keep the Home picture current while the user rests on a page from which the page prior says Home comes next,
          and skip the Home card redraw after a slide when the picture is already current;
      (b) at the lift (LV_EVENT_SCROLL_THROW_BEGIN), run LVGL's own snap decision at once instead of on the next
          animation tick, when the learner's page agrees with where LVGL's throw lands.
-   Arm B predicts and measures only. Settled = the snap's SCROLL_END if the destination's picture was current, else the
-   end of the corrective redraw (the next RENDER_READY after slide_tick re-enables invalidation). */
+   Cold or switched off, it predicts and learns only. The OS records each swipe's lift-to-settled latency under arm A1
+   (the learner was used) or A0 (it was not), so Settings can show both. Settled = the snap's SCROLL_END if the
+   destination's picture was current, else the end of the corrective redraw (the next RENDER_READY after slide_tick
+   re-enables invalidation). */
 EXT_RAM_BSS_ATTR static uint8_t s_si_blob[SI_BLOB_BYTES];
 static si_t s_si;                                      /* 904 B, internal RAM: the RLS loop stays out of PSRAM */
 static um_t s_um;                                      /* the OS feature gate (ui_metrics.h), defined with Smart UI below */
 static bool s_si_on, s_si_gest, s_si_lifted;
+static bool s_si_use = true;                           /* Settings > Smart swipe (NVS "si_use", on when never set) */
 static int s_si_wait = -1;                             /* page whose corrective redraw ends the settle, -1 none */
 static uint8_t s_si_page0, s_si_state_saved = 0xFF;
 static si_pred_t s_si_pred;
@@ -2451,35 +2455,35 @@ static void si_log(const char *why)
 {
     char l[96];
     si_metrics_t m;
-    um_line(&s_um, UM_SWIPE, l, sizeof l);              /* the verdict is the OS gate's */
+    ui_swipe_status(l, sizeof l);
     si_metrics_get(&s_si, &m);
-    ESP_LOGW(TAG, "%s: %s | z %.2f, acc %.1f %%, updates %lu, resets %u, early snaps %lu, warm pictures %lu, worst cycles "
-             "predict %lu settle %lu (%.1f / %.1f us)", why, l, s_um.k[UM_SWIPE].v.z100 / 100.0, m.acc_pm / 10.0, (unsigned long)m.updates,
+    ESP_LOGW(TAG, "%s: %s | acc %.1f %%, updates %lu, resets %u, early snaps %lu, warm pictures %lu, worst cycles "
+             "predict %lu settle %lu (%.1f / %.1f us)", why, l, m.acc_pm / 10.0, (unsigned long)m.updates,
              m.resets, (unsigned long)s_si_early, (unsigned long)s_si_warm, (unsigned long)s_si_cyc_move,
              (unsigned long)s_si_cyc_settle, s_si_cyc_move / (double)CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
              s_si_cyc_settle / (double)CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
 }
 
-/* after every learned gesture: the SYS-line summary (the OS gate's numbers: A1 = the learner acts, A0 = it only
-   watches), the model to NVS every 32 gestures, and a log line when the gate's verdict changed */
+/* after every learned gesture: the SYS-line summary (A1 = the learner was used, A0 = it was not), the model to NVS every
+   16 gestures (a power cut loses at most 15 of them), and a log line when the learner becomes usable */
 static void si_publish(void)
 {
-    static const char *const ST[] = { "learning", "on", "off", "warm-up" };
+    static const char *const ST[] = { "learning", "on", "off" };
     um_stats_t a1, a0;
     char b[sizeof s_si_brief];
-    uint8_t st = s_um.k[UM_SWIPE].v.state;
+    uint8_t st = si_use_state(s_si_use, si_warm(&s_si));
     um_stats(&s_um, UM_SWIPE, UM_A1, &a1);
     um_stats(&s_um, UM_SWIPE, UM_A0, &a0);
-    snprintf(b, sizeof b, "%s,%u/%ums,rdy%u,n%u/%u", ST[st < 4 ? st : 0], a1.p95, a0.p95, (a1.ready_pm + 5u) / 10u, a1.n, a0.n);
+    snprintf(b, sizeof b, "%s,%u/%ums,rdy%u,n%u/%u", ST[st < 3 ? st : 0], a1.p95, a0.p95, (a1.ready_pm + 5u) / 10u, a1.n, a0.n);
     portENTER_CRITICAL(&s_si_mux);
     memcpy(s_si_brief, b, sizeof b);
     portEXIT_CRITICAL(&s_si_mux);
-    if (++s_si_n % 32 == 0) {
+    if (++s_si_n % 16 == 0) {
         size_t n = si_save(&s_si, s_si_blob, sizeof s_si_blob, s_si_tag);
         if (n) mosaico_si_save_request(s_si_blob, n);
     }
     if (st != s_si_state_saved) {
-        if (s_si_state_saved != 0xFF && (st == UM_KEEP || st == UM_OFF)) si_log("smart swipe decision");
+        if (s_si_state_saved != 0xFF && st == SI_USE_ON) si_log("smart swipe: warm, now in use");
         s_si_state_saved = st;
     }
 }
@@ -2508,8 +2512,8 @@ static void si_touch(lv_indev_t *indev, bool pressed, int32_t x, int32_t y)
         s_si_gest = s_tv && s_cur < 0 && lv_screen_active() == s_home && !s_modal_open() && lv_obj_get_scroll_x(s_tv) % UI_W == 0;
         if (!s_si_gest) return;
         s_si_page0 = (uint8_t)lv_obj_get_index(lv_tileview_get_tile_active(s_tv));
-        /* the OS gate draws the arm (and counts its warm-up); the learner acts only on A1 and once it is warm */
-        s_si_act = si_warm(&s_si) && um_arm(&s_um, UM_SWIPE) == UM_A1;
+        /* used only when the switch is on and the learner is warm; it learns from the gesture either way */
+        s_si_act = si_use_state(s_si_use, si_warm(&s_si)) == SI_USE_ON;
         s_si_pred.dest = -1;
         si_begin(&s_si, now, (int16_t)x, (int16_t)y, s_si_page0);
     } else if (pressed) {
@@ -2569,7 +2573,7 @@ static void si_render_ready(void) { if (s_si_wait >= 0) si_settle_at(si_now(), s
 static void si_warm_tick(void)
 {
     uint8_t pct;
-    if (!s_si_on || !s_tv || s_si_gest || s_sliding || !si_warm(&s_si) || s_um.k[UM_SWIPE].v.state != UM_KEEP || s_cur >= 0 ||
+    if (!s_si_on || !s_tv || s_si_gest || s_sliding || si_use_state(s_si_use, si_warm(&s_si)) != SI_USE_ON || s_cur >= 0 ||
         lv_screen_active() != s_home) return;
     int32_t sx = lv_obj_get_scroll_x(s_tv);
     if (sx % UI_W || sx == HOME_T * UI_W || lv_anim_get(s_tv, NULL) || lv_display_get_inactive_time(s_disp) < 700 || si_fresh(HOME_T)) return;
@@ -2586,8 +2590,8 @@ static void si_attach(lv_obj_t *tv)
     s_si_wait = -1;
 }
 
-/* display_init, after the launcher is built: the model and the gate's verdict from NVS. A different firmware image
-   (ELF SHA) keeps the model and re-runs the A/B test; so does a settings reset. */
+/* display_init, after the launcher is built: the model and the Settings switch from NVS. A new firmware image keeps the
+   model (the learned swipes carry over). */
 static void si_boot(void)
 {
     const esp_app_desc_t *d = esp_app_get_description();
@@ -2595,11 +2599,38 @@ static void si_boot(void)
     memcpy(&s_si_tag, d->app_elf_sha256, sizeof s_si_tag);
     si_init(&s_si, (uint8_t)s_ntiles, 0x5EED1E55u);
     bool loaded = mosaico_si_load(s_si_blob, &n) && si_load(&s_si, s_si_blob, n, s_si_tag);
+    s_si_use = mosaico_si_use_load();
     s_si_on = true;
     si_log(loaded ? "smart swipe: model loaded" : "smart swipe: new model");
 }
 
-void ui_swipe_status(char *buf, size_t n) { um_line(&s_um, UM_SWIPE, buf, n); }   /* the OS gate's line */
+/* the Settings line, from the learner and the OS's latency counts:
+   "On: 1003 swipes learned, 72 % right this start, p95 212 ms used / 230 ms not" */
+void ui_swipe_status(char *buf, size_t n)
+{
+    if (!buf || !n) return;
+    si_metrics_t m;
+    um_stats_t a1, a0;
+    si_metrics_get(&s_si, &m);
+    um_stats(&s_um, UM_SWIPE, UM_A1, &a1);
+    um_stats(&s_um, UM_SWIPE, UM_A0, &a0);
+    uint8_t st = si_use_state(s_si_use, si_warm(&s_si));
+    static const char *const W[] = { "Learning", "On", "Off, still learning" };
+    int k = snprintf(buf, n, "%s: %lu swipe%s learned", W[st < 3 ? st : 0], (unsigned long)m.updates, m.updates == 1 ? "" : "s");
+    if (k > 0 && (size_t)k < n && st == SI_USE_LEARNING) k += snprintf(buf + k, n - k, " (used from 30)");
+    if (k > 0 && (size_t)k < n && m.acc_pm) k += snprintf(buf + k, n - k, ", %u %% right this start", (m.acc_pm + 5u) / 10u);
+    if (k > 0 && (size_t)k < n && a1.n && a0.n) snprintf(buf + k, n - k, ", p95 %u ms used / %u ms not", a1.p95, a0.p95);
+}
+
+bool ui_swipe_use(void) { return s_si_use; }
+
+/* Settings > Smart swipe: applies from the next touch; the board task saves it */
+void ui_swipe_set_use(bool on)
+{
+    s_si_use = on;
+    mosaico_si_use_request(on);
+    si_log(on ? "smart swipe switched on" : "smart swipe switched off");
+}
 
 void mosaico_display_swipe_brief(char *out, size_t n)
 {
@@ -2715,7 +2746,7 @@ static void um_touch(lv_indev_t *indev, bool pressed)
         s_ue.page0 = (uint8_t)lv_obj_get_index(lv_tileview_get_tile_active(s_tv));
         s_ue.arm = UM_A0;
 #if CONFIG_OCM_SWIPE_INTENT
-        s_ue.arm = s_si_act ? UM_A1 : UM_A0;             /* the arm the OS gate drew at the press (si_touch) */
+        s_ue.arm = s_si_act ? UM_A1 : UM_A0;             /* A1: the learner was used on this swipe (si_touch) */
         s_ue.si_dest = s_si_pred.dest;
         s_ue.fresh = si_fresh_mask();
 #endif
@@ -2850,14 +2881,9 @@ static void um_boot(void)
     um_register(&s_um, &pf_app);
     um_register(&s_um, &pf_back);
 #endif
-#if CONFIG_OCM_SWIPE_INTENT
-    static const um_feature_t swipe = { "Smart swipe", UM_SWIPE, UM_POL_LEARNER, UM_MET_LIFT_SETTLE, NULL };
-    um_register(&s_um, &swipe);
-#endif
+    /* Smart swipe is not a gated feature any more: the user's switch and the learner's warm-up decide (si_use_state).
+       Its swipes are still measured, A1 when the learner was used, A0 when not. */
     bool loaded = mosaico_um_load(s_um_blob, &n) && um_load(&s_um, s_um_blob, n);
-#if CONFIG_OCM_SWIPE_INTENT
-    if (!s_set_loaded) um_reset_class(&s_um, UM_SWIPE);   /* a settings reset re-tests Smart swipe, as before */
-#endif
     s_um_indev = lv_indev_get_next(NULL);
     s_um_timer = lv_timer_create(um_poll_cb, UM_REFR_MS, NULL);
     lv_timer_pause(s_um_timer);
@@ -3659,17 +3685,17 @@ void display_fade_off(int ms) { s_req_off = true; vTaskDelay(pdMS_TO_TICKS(ms > 
 
 /* the smart-swipe ELM for the AI page (LVGL task, as the learner itself): how often its 40 ms guess is right, how many
    swipes it learned from, and the OS gate's verdict on it. False when the learner is not built. */
-bool ui_elm_info(uint16_t *acc_pm, uint32_t *updates, uint8_t *gate)
+bool ui_elm_info(uint16_t *acc_pm, uint32_t *updates, uint8_t *state)
 {
 #if CONFIG_OCM_SWIPE_INTENT && UI_SNAP_SLIDE && UI_BLIT_SLIDE
     si_metrics_t m;
     si_metrics_get(&s_si, &m);
     *acc_pm = m.acc_pm;
     *updates = m.updates;
-    *gate = s_um.k[UM_SWIPE].v.state;
+    *state = si_use_state(s_si_use, si_warm(&s_si));
     return true;
 #else
-    (void)acc_pm; (void)updates; (void)gate;
+    (void)acc_pm; (void)updates; (void)state;
     return false;
 #endif
 }

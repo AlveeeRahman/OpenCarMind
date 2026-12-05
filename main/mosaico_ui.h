@@ -120,6 +120,8 @@ uint32_t mosaico_touch_errors(void);            /* failed CST9220 reads (counted
 bool     mosaico_touch_ok(void);                /* the controller opened and is not failing now (boot health) */
 uint32_t mosaico_ui_first_tick_ms(void);        /* uptime of the first UI tick, 0 before it (boot health) */
 void ui_swipe_status(char *buf, size_t n);      /* CONFIG_OCM_SWIPE_INTENT: the Settings line (LVGL task) */
+bool ui_swipe_use(void);                        /* Settings > Smart swipe switch (on by default) */
+void ui_swipe_set_use(bool on);                 /* LVGL task: applies from the next touch, saved by the board task */
 
 /* app registry (mosaico_apps.c) */
 int               ui_app_count(void);
@@ -158,9 +160,9 @@ lv_obj_t *ui_rect(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, 
 /* pressed feedback beside the pressed colour: the drawn box shrinks 1 px a side while the finger is down (Astryx's
    0.98 press). A size transform, not a scale, so LVGL needs no extra layer and the tap costs no more to draw. */
 void ui_press_shrink(lv_obj_t *obj);
-/* the smart-swipe ELM: accuracy (per mille), swipes learned, the OS gate state (ui_metrics.h UM_LEARNING/KEEP/OFF/WARMUP);
-   false when the learner is not in this build. LVGL task. */
-bool ui_elm_info(uint16_t *acc_pm, uint32_t *updates, uint8_t *gate);
+/* the smart-swipe ELM: accuracy since this start (per mille), swipes learned, and what the firmware does with it
+   (swipe_intent.h si_use_state: SI_USE_LEARNING / ON / OFF); false when the learner is not in this build. LVGL task. */
+bool ui_elm_info(uint16_t *acc_pm, uint32_t *updates, uint8_t *state);
 /* motion may run now: CONFIG_OCM_UI_MOTION on and the OS degradation ladder not asking the UI to slow down (OS_UI_SLOW,
    when deadlines are being missed). Motion lives in the LVGL task at priority 2, below the OBD poll (5) and the
    model (3), so it can never pre-empt them; under load it also stops costing frames. */

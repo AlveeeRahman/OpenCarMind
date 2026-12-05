@@ -1,14 +1,15 @@
 /* swipe_intent: a tiny on-device learner that predicts, about 40 ms after touch-down, whether a launcher gesture will end
- * on the next page, the previous page or stay put (tap / cancelled drag). Whether the firmware may act on it is decided
- * by the OS feature gate (ui_metrics.h): Smart swipe registers there as class UM_SWIPE with the learner policy.
+ * on the next page, the previous page or stay put (tap / cancelled drag). Whether the firmware may act on it is the
+ * user's Settings > Smart swipe switch (on by default) once the learner is warm; the OS still measures every swipe's
+ * lift-to-settled latency (ui_metrics.h, class UM_SWIPE) with and without it.
  *
  * Model: online-sequential extreme learning machine (OS-ELM): 7 features -> 16 tanh units with fixed random input weights
  * (regenerated from a 32-bit seed on every use, never stored) -> 3 linear outputs learned by recursive least squares
  * with forgetting. A page-transition prior (uint8 counts) says which page to keep warm while the user rests.
  *
  * The module never acts. It only answers which page is likely next and whether it has learned enough to be used
- * (si_warm). The firmware acts (refresh a picture early, start the snap at lift) only on swipes the OS gate puts in the
- * feature's arm. The firmware keeps the page under the finger 1:1.
+ * (si_warm). The firmware acts (refresh a picture early, start the snap at lift) only when Settings > Smart swipe is on
+ * and the learner is warm (si_use_state). The firmware keeps the page under the finger 1:1.
  *
  * C99, no heap, no globals, no platform includes: the caller owns one si_t (static storage) and the clock (ms).
  * Not thread-safe: call every method from one task (the LVGL task on the Mosaico). */
@@ -63,7 +64,13 @@ void      si_abort(si_t *self);                                              /* 
 bool      si_warm(const si_t *self);       /* enough updates (30) for its predictions to be used */
 int8_t    si_hint_page(const si_t *self, uint8_t page, uint8_t *pct);   /* the prior's likeliest next page from `page` */
 
-/* the learner's own numbers (the A/B verdict is the OS gate's: um_line) */
+/* what the firmware does with it (Settings > Smart swipe, on by default). The learner learns on every launcher gesture
+   whatever this says; the firmware uses its prediction only in SI_USE_ON: switch on and warm. Cold, it is LEARNING and
+   the firmware does nothing with it. Off, it keeps learning and the firmware does nothing with it. */
+enum { SI_USE_LEARNING = 0, SI_USE_ON = 1, SI_USE_OFF = 2 };
+uint8_t   si_use_state(bool use, bool warm);
+
+/* the learner's own numbers */
 void      si_metrics_get(const si_t *self, si_metrics_t *m);
 
 /* persistence (NVS blob, versioned, checksummed): the model and the page prior. fw_tag is written, not read. */

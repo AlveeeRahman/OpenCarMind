@@ -36,13 +36,14 @@ Release candidate for both boards, on the `release/2.6` branch: 2.6.0 for the ES
 - **Brakes**: pad wear since the last recorded pad change, from the drive's own speed trace, with a Record pad change button and a GOOD, CHECK SOON or REPLACE SOON word; until two changes are recorded it is an estimate and the page says so. Pad wear is orange and brake pressure light blue.
 - **Battery health** from full swings only, against the cell's measured 76 mAh, with the nominal saved beside it; health is capped at 100 % on screen.
 - **Settings**: a new Clear health notifications entry; the Home apps order moved to the end of the list.
+- **Smart swipe learns all the time and is on by default.** The swipe learner (the ELM card on the AI page) learns from every launcher swipe. Once it has learned 30 it is used, unless Settings > Smart swipe is set to Off; switched off, it keeps learning. It no longer waits for the A/B verdict, which had switched it off for good on some boards. The ELM card shows LEARNING (with the count to 30), ON or OFF from the learner's own numbers, and Settings shows the lift-to-settled p95 with and without it. The model is saved every 16 swipes (was 32) and kept across updates. The page still follows the finger 1:1. The Smart UI prefetch keeps its A/B test.
 - **Look and motion**: icons are now Lucide v1.66.0 (ISC; see THIRD_PARTY_NOTICES.md); status words sit on a tinted fill instead of an outline; bars glide to a new reading (not while the board is slowing the screen) and pressed controls shrink by 1 px.
 - The economy tile follows the units: mpg (US or UK) where those are chosen.
 - **ML CSV without research columns**: the 19 REV-SeOL columns (the frozen model's `rev_*` shadow values and the learner's `seol_*` state) are no longer written. The file and its other columns stay.
 - **Battery log off**: the `bNNNNNN.csv` battery log, kept for training data, is off by default (`CONFIG_OCM_BAT_LOG`). Battery health and the battery screens do not use it.
 - **Drive CSV per car**: a column whose PID the car does not report is left out of that drive's header; the session JSON lists the omitted columns (`csv_columns_omitted`). The S3 keeps the full header.
 - **Wi-Fi privacy**: besides the passive scan, each clock round uses a random MAC and no host name, and a Forget asked during a round waits until the radio is free.
-- Internal RAM: DIRAM free 302,274 bytes (EdgeOS 2.1.0 on `main`: 304,706). App image 4,913,776 bytes (`main`: 4,858,944).
+- Internal RAM: DIRAM free 302,210 bytes (EdgeOS 2.1.0 on `main`: 304,706). App image 4,916,464 bytes (`main`: 4,858,944).
 
 ### Not in 2.6.0
 

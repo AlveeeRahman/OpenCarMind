@@ -279,6 +279,8 @@ void si_settle(si_t *self, uint32_t t_ms, uint8_t final_page)
 
 bool si_warm(const si_t *self) { return CS(self)->m.updates >= WARMUP; }
 
+uint8_t si_use_state(bool use, bool warm) { return !use ? SI_USE_OFF : warm ? SI_USE_ON : SI_USE_LEARNING; }
+
 int8_t si_hint_page(const si_t *self, uint8_t page, uint8_t *pct)
 {
     const struct si_impl *s = CS(self);

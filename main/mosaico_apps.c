@@ -64,7 +64,7 @@ extern const lv_image_dsc_t ocm_icon_drive_52, ocm_icon_ai_52, ocm_icon_learn_52
 #include "ai_svc.h"
 #include "health_view.h"
 #include "health_text.h"                  /* the AI page shows the Health verdicts too */
-#include "ui_metrics.h"                  /* the smart-swipe gate states on the AI page */
+#include "swipe_intent.h"                /* the smart-swipe use states on the AI page */
 #endif
 #if CONFIG_OCM_BAT_EST
 #include "bat_est.h"
@@ -386,7 +386,9 @@ static void ai_create(lv_obj_t *p)
     }
 }
 
-/* the ELM card: accuracy, swipes learned, and the OS gate's verdict in a word */
+/* the ELM card, all from the learner: how often it was right since this start, swipes it has learned from (it learns
+   from every launcher swipe), and what the firmware does with it (si_use_state: LEARNING while cold, ON when warm and the
+   Settings switch is on, OFF when the switch is off) */
 static void ai_elm_update(void)
 {
     uint16_t acc; uint32_t n; uint8_t g;
@@ -397,9 +399,11 @@ static void ai_elm_update(void)
     }
     /* the accuracy is measured again after each boot (the count is restored): 0 = no swipe scored yet, not 0 % */
     if (n && acc) ui_set_fmt(a_elm_acc, "%u %%", (acc + 5) / 10); else ui_set_text(a_elm_acc, "--");
-    ui_set_fmt(a_elm_n, "%lu swipe%s", (unsigned long)n, n == 1 ? "" : "s");
-    const char *st = g == UM_KEEP ? "ON" : g == UM_OFF ? "OFF" : g == UM_WARMUP ? "LEARNING" : "TESTING";
-    pill_set(a_elm_st, st, g == UM_KEEP ? UI_GREEN : g == UM_OFF ? UI_MUTED : sky);
+    if (g == SI_USE_LEARNING) ui_set_fmt(a_elm_n, "%lu of 30 to warm", (unsigned long)n);
+    else if (g == SI_USE_OFF) ui_set_fmt(a_elm_n, "%lu, still learning", (unsigned long)n);
+    else ui_set_fmt(a_elm_n, "%lu swipe%s learned", (unsigned long)n, n == 1 ? "" : "s");
+    const char *st = g == SI_USE_ON ? "ON" : g == SI_USE_OFF ? "OFF" : "LEARNING";
+    pill_set(a_elm_st, st, g == SI_USE_ON ? UI_GREEN : g == SI_USE_OFF ? UI_MUTED : sky);
 }
 
 /* the Health card: one short line per Health page (battery, guard, AI), from the Health app's own cards */
@@ -2950,7 +2954,7 @@ static void model_show(int active, bool ready)
 
 
 /* segmented controls: user data = (setting << 8) | option */
-enum { SEG_THEME = 1, SEG_UNITS, SEG_OFF, SEG_MODEL, SEG_GUARD, SEG_N };
+enum { SEG_THEME = 1, SEG_UNITS, SEG_OFF, SEG_MODEL, SEG_GUARD, SEG_SWIPE, SEG_N };
 static const uint16_t OFF_S[] = {0, 10, 20, 60};
 static lv_obj_t *g_seg[SEG_N][4];                         /* the segments of each row, painted in place */
 static void seg_cb(lv_event_t *e)
@@ -2967,6 +2971,13 @@ static void seg_cb(lv_event_t *e)
     if (what == SEG_GUARD) {                               /* not a UI setting: the IDS keeps it (RAM now, NVS by the board task) */
         for (int i = 0; i < 2; i++) if (g_seg[SEG_GUARD][i]) seg_paint(g_seg[SEG_GUARD][i], i == opt);
         ids_set_blocking(opt == 0);
+        return;
+    }
+#endif
+#if CONFIG_OCM_SWIPE_INTENT
+    if (what == SEG_SWIPE) {                               /* not a UI setting: NVS "ocm_ui"/"si_use", by the board task */
+        for (int i = 0; i < 2; i++) if (g_seg[SEG_SWIPE][i]) seg_paint(g_seg[SEG_SWIPE][i], i == opt);
+        ui_swipe_set_use(opt == 0);
         return;
     }
 #endif
@@ -3415,10 +3426,14 @@ static void settings_fill(void)
                                  "and never pairs. Health > Guard shows it.")) + 10;
 #endif
 #if CONFIG_OCM_SWIPE_INTENT
-    at(ui_caption(g_list, "SMART SWIPE (KEEPS ITSELF IF FASTER)"), 0, y); y += 22;
+    static const char *const SW[2] = {"Smart swipe on", "Off"};
+    at(ui_caption(g_list, "SMART SWIPE"), 0, y); y += 22;
+    segmented(g_list, y, SW, 2, ui_swipe_use() ? 0 : 1, SEG_SWIPE, NULL); y += ST_H + 6;
     g_swipe = st_note(g_list, y, "--");
     ui_set_color(g_swipe, UI_TEXT);
     y += 46;
+    y += st_h(st_note(g_list, y, "Learns from every launcher swipe. When on, it is used once it has learned 30. "
+                                 "The page always follows your finger.")) + 10;
 #endif
 #if CONFIG_OCM_AI_SVC
     at(ui_caption(g_list, "HEALTH NOTIFICATIONS"), 0, y); y += 22;

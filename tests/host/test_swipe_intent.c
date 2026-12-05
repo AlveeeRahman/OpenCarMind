@@ -308,6 +308,29 @@ static void test_warm(void)
         "corrupt rejected %s", warm_at, same ? "ok" : "BAD", corrupt ? "ok" : "BAD");
 }
 
+/* the firmware's use of the learner (Settings > Smart swipe): it learns in every state; it is used only when the switch
+   is on and the learner is warm, so a cold model never moves anything */
+static void test_use(void)
+{
+    static si_t si;
+    trng_t r = { 7 };
+    si_init(&si, 5, 0x4444);
+    uint32_t clock = 1000;
+    int page = 0, cold_on = 0, cold_off = 0, acted_cold = 0;
+    for (int n = 0; n < 40; n++) {
+        bool warm = si_warm(&si);
+        uint8_t on = si_use_state(true, warm), off = si_use_state(false, warm);
+        if (!warm) { cold_on += on == SI_USE_LEARNING; cold_off += off == SI_USE_OFF; acted_cold += on == SI_USE_ON; }
+        sim_gesture(&si, &r, &HABIT_A, &page, 5, &clock, 0xFF, 200);   /* learns whichever state it is in */
+    }
+    si_metrics_t m;
+    si_metrics_get(&si, &m);
+    int ok = cold_on == 30 && cold_off == 30 && acted_cold == 0 && m.updates == 40 &&
+             si_use_state(true, true) == SI_USE_ON && si_use_state(false, true) == SI_USE_OFF;
+    row("use: on when warm, learns when off", ok, "cold %d gestures LEARNING (acted on %d), switch off still learned (%lu updates), "
+        "warm + on = ON", cold_on, acted_cold, (unsigned long)m.updates);
+}
+
 static void test_prior(void)
 {
     static si_t si;
@@ -364,6 +387,7 @@ int main(void)
     test_drift();
     test_safety();
     test_warm();
+    test_use();
     test_prior();
     test_cost();
     row("object size", sizeof(si_t) <= 1024, "%zu B", sizeof(si_t));
