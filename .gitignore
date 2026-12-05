@@ -8,6 +8,7 @@ sdkconfig.old
 # host unit-test binary
 tests/host/carmind_tests
 tests/host/units_gate_tests
+tests/host/carid_tests
 tests/host/rev_tests
 tests/host/tank_tests
 tests/host/fat_tests

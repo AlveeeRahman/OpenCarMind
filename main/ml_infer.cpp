@@ -168,6 +168,14 @@ EXT_RAM_BSS_ATTR static float s_z1[AOL_Z], s_z2[AOL_Z];   /* z of pass 1 (as shi
 static bool s_diesel;                                     /* OBD task: no throttle plate, no throttle-based labels */
 static bool s_aol_abi_ok;                                  /* rsl_abi() == REV_SEOL_ABI, checked at ml init */
 static volatile bool s_aol_off_said;                       /* "REV-SeOL not learning" said this drive (ML task) */
+static volatile bool s_car_known;                          /* this drive's car has a key (VIN or calibration) */
+
+extern "C" void ml_aol_car_key(const char *key)
+{
+    s_car_known = key && key[0];
+    if (s_car_known) aol_glue_car(0, key);                /* an unknown car never shares the state of the last known one */
+    rsl_judge_reset();
+}
 
 extern "C" void ml_aol_car(const char *vin)
 {
@@ -175,11 +183,11 @@ extern "C" void ml_aol_car(const char *vin)
     for (const char *c = vin; c && *c; c++) { h ^= (uint8_t)*c; h *= 16777619u; }
     char hex[12] = "";
     if (vin && vin[0]) snprintf(hex, sizeof hex, "%08lX", (unsigned long)h);
-    aol_glue_car(0, hex);
-    rsl_judge_reset();
+    ml_aol_car_key(hex);
 }
 #else
 extern "C" void ml_aol_car(const char *vin) { (void)vin; }
+extern "C" void ml_aol_car_key(const char *key) { (void)key; }
 #endif
 
 static dl::Model     *s_model;
@@ -460,13 +468,14 @@ static void ml_task(void *arg)
         dl::TensorBase *z = s_z_ok ? output(s_model, "z") : nullptr;
         rev = z && ml_rev_active();                    /* whichever model is loaded, if it has z: both learn */
 #if CONFIG_CARMIND_REV_AOL
-        if (!rev && !s_aol_off_said) {
+        if ((!rev || !s_car_known) && !s_aol_off_said) {
             /* Say once per drive why the learner is not running, with the model that is: a drive that silently runs
                without REV-SeOL (another model, a file without z, safe mode) is otherwise only visible in the ML CSV. */
             s_aol_off_said = true;
             const char *why = !s_z_ok ? "this model has no z output"
                             : (s_active != ML_MODEL_REV && !ML_EV_LEARNS) ? "it runs on R.E.V only on this board"
-                            : sched_safe_mode() ? "safe mode" : "learning is off";
+                            : sched_safe_mode() ? "safe mode"
+                            : !s_car_known ? "car not identified" : "learning is off";
             sys_event(EV_WARN, "REV-SeOL not learning on %s %s: %s", md->name, md->version, why);
         }
         float fuel2 = e[ML_N_ESTIMATES - 1];
@@ -524,7 +533,7 @@ static void ml_task(void *arg)
         bool aol = false;
         aol_out_t ao = {};
         uint32_t aol_us = 0;
-        if (rev && s_aol_abi_ok) {
+        if (rev && s_aol_abi_ok && s_car_known) {
             int64_t ta = esp_timer_get_time();
             aol_glue_window(p, e, fuel2, s_z1, s_z2, s_run.aol_judge, s_run.rev.label_ok ? s_run.rev.label_lph : -1.0f,
                             s_run.rev.tq_ok ? s_run.rev.tq_nm : NAN, s_run.end_ms, &ao);

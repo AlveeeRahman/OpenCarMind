@@ -11,6 +11,7 @@
 #include "harden.h"
 
 static void time_host_load(void);
+static void legacy_calid_load(void);
 #include "units.h"
 
 static const char *TAG = "rconf";
@@ -59,6 +60,7 @@ void remote_config_init(void)
     if (s_cfg.timezone[0] && !harden_timezone_ok(s_cfg.timezone)) s_cfg.timezone[0] = 0;
     apply_timezone();
     time_host_load();
+    legacy_calid_load();
     ESP_LOGI(TAG, "rev %lu: poll %u ms, slow every %u, dtc %u s, backlight %u%%",
              (unsigned long)s_cfg.rev, s_cfg.poll_interval_ms, s_cfg.slow_group_every, s_cfg.dtc_interval_s, s_cfg.backlight_pct);
 }
@@ -83,6 +85,34 @@ static void time_host_load(void)
         nvs_close(h);
     }
     if (s_time_host[0] && !harden_hostname_ok(s_time_host)) s_time_host[0] = 0;
+}
+
+#ifndef CONFIG_OCM_LEGACY_CALID
+#define CONFIG_OCM_LEGACY_CALID 0
+#endif
+static int8_t s_legacy_calid = -1;                   /* -1 = the build default */
+
+bool remote_config_legacy_calid(void) { return s_legacy_calid < 0 ? CONFIG_OCM_LEGACY_CALID : s_legacy_calid; }
+
+static void legacy_calid_load(void)
+{
+    nvs_handle_t h;
+    s_legacy_calid = -1;
+    if (nvs_open("rconf", NVS_READONLY, &h) == ESP_OK) {
+        int8_t v;
+        if (nvs_get_i8(h, "lcalid", &v) == ESP_OK && (v == 0 || v == 1)) s_legacy_calid = v;
+        nvs_close(h);
+    }
+}
+
+static bool legacy_calid_store(int8_t v)
+{
+    nvs_handle_t h;
+    if (nvs_open("rconf", NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_i8(h, "lcalid", v) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    if (ok) s_legacy_calid = v;
+    return ok;
 }
 
 static bool time_host_store(const char *host)
@@ -142,6 +172,11 @@ int remote_config_apply(cJSON *root)
             applied++;
         } else ESP_LOGW(TAG, "units not valid: use metric, us, uk or auto");
     }
+
+    cJSON *lc = cJSON_GetObjectItem(root, "legacy_calid");
+    if (cJSON_IsBool(lc)) {
+        if (legacy_calid_store(cJSON_IsTrue(lc) ? 1 : 0)) applied++;
+    } else if (lc) ESP_LOGW(TAG, "legacy_calid not valid: use true or false");
 
     cJSON *wifi = cJSON_GetObjectItem(root, "wifi");
     if (cJSON_IsArray(wifi)) {

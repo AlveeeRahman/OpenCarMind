@@ -12,6 +12,13 @@ units: units_gate_tests
 units_gate_tests: test_units_gate.c ../../main/units.c ../../main/econ.c ../../main/obd_gate.c ../../main/obd_multi.c ../../main/mem_level.c
 	$(CC) -std=c11 -Wall -Wextra -O1 -Istubs/units -I../../main -Istubs -D_GNU_SOURCE -o $@ $^ -lm
 
+# 2.6: the learned-state key of a car without a VIN: Mode 09 CALID and CVN parsing, strict and opt-in legacy keys
+carid: carid_tests
+	./carid_tests
+
+carid_tests: test_car_id.c ../../main/car_id.c ../../main/car_id.h ../../main/obd_gate.c
+	$(CC) $(CFLAGS) -o $@ test_car_id.c ../../main/car_id.c ../../main/obd_gate.c
+
 # flash FAT: which FAT copy wins after a reset tore a write (main/fat_mirror.c)
 fat: fat_tests
 	./fat_tests
@@ -244,9 +251,9 @@ health_tests: test_health_text.c ../../main/health_text.c ../../main/health_text
 FORCE:
 
 clean:
-	rm -f units_gate_tests carmind_tests rev_tests tank_tests session_tests reset_tests swipe_tests clock_tests uimetrics_tests prefetch_tests logstore_tests nandfat_tests settings_tests wifi_tests events_tests theme_tests wificreds_tests rows_tests ppa_tests os_tests pair_tests pair_gate_tests pair_gate_off.inc pair_gate_on.inc uishot_bin ai_tests bat_tests guard_tests soh_tests anom_tests ids_tests health_tests stop_tests
+	rm -f carid_tests units_gate_tests carmind_tests rev_tests tank_tests session_tests reset_tests swipe_tests clock_tests uimetrics_tests prefetch_tests logstore_tests nandfat_tests settings_tests wifi_tests events_tests theme_tests wificreds_tests rows_tests ppa_tests os_tests pair_tests pair_gate_tests pair_gate_off.inc pair_gate_on.inc uishot_bin ai_tests bat_tests guard_tests soh_tests anom_tests ids_tests health_tests stop_tests
 	rm -rf uishot_bin.dSYM
-.PHONY: run rev session reset stop swipe clock uimetrics prefetch logstore clean settings wifi events theme wificreds rows eventtext ppa os pair textfit uishot uishot_lvgl ai bat guard soh anom ids idsaudit health FORCE
+.PHONY: carid units run rev session reset stop swipe clock uimetrics prefetch logstore clean settings wifi events theme wificreds rows eventtext ppa os pair textfit uishot uishot_lvgl ai bat guard soh anom ids idsaudit health FORCE
 
 # ESP-Mosaico screens rendered on the Mac: text fit, corners, the 16 px floor (uishot/uishot.mk)
 include uishot/uishot.mk

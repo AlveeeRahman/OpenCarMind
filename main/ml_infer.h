@@ -60,6 +60,9 @@ void ml_set_rev_inputs(const ml_rev_in_t *in);
 /* REV-SeOL (CONFIG_CARMIND_REV_AOL): a drive started with this car (VIN, may be empty); its learned state is chosen by a
    hash of the VIN, so the VIN itself never becomes a file name. OBD task. */
 void ml_aol_car(const char *vin);
+/* The same for a car without a VIN, keyed on its calibration (car_id.h); "" = not identified: the drive runs with the
+   generic models and REV-SeOL neither loads, learns nor saves a state. OBD task. */
+void ml_aol_car_key(const char *key);
 
 void ml_init(void);
 void ml_feed(const obd_values_t *v, int64_t now_ms);

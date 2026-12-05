@@ -540,8 +540,21 @@ menu "OBD Logger Configuration"
                 class, torque and fuel answers of the car in use, with no labels from a person. Its teachers are a
                 rule-based judge from speed and throttle, time, the MAF or fuel-rate reading and the measured or physics
                 torque. Brake pressure stays frozen. The frozen model's values stay in the ML CSV's rev_* columns. One
-                state per car on the card, keyed on a hash of the VIN (the VIN itself is never stored).
-                Ships as a compiled library for now (main/rev_seol); its source will be published later.
+                state per car on the card, keyed on a hash of the VIN (the VIN itself is never stored). A car that
+                does not give its VIN is keyed on its calibration ID and CVN (Mode 09 PIDs 04 and 06); see
+                OCM_LEGACY_CALID for older engines without a CVN.
+                The Edge-SeOL learning model ships as a compiled library for now (main/rev_seol) and will be
+                published and open sourced soon.
+        config OCM_LEGACY_CALID
+            bool "REV-SeOL: older engines without VIN or CVN learn under their calibration ID (experimental)"
+            depends on CARMIND_REV_AOL
+            default n
+            help
+                A car that answers neither Mode 09 PID 02 (VIN) nor PID 06 (CVN) has no per-car learned state by
+                default: it drives with the generic models and the board says "car not identified". With this on,
+                such a car is keyed on its calibration ID (Mode 09 PID 04), the protocol and the Mode 01 PIDs it
+                supports. Two cars with the same engine software and bus share one state, so leave it off if the board
+                moves between such cars. config.json "legacy_calid": true or false overrides this at run time.
         config CARMIND_REV_PHYS
             bool "R.E.V: learn the airflow constant (polls PID 0x43 in every cycle while R.E.V runs)"
             depends on CARMIND_REV_ENABLE

@@ -17,9 +17,9 @@ The build links the right file for the chip through ESP-IDF's `add_prebuilt_libr
 How the firmware uses it:
 
 - Teachers: a rule-based judge from speed and throttle, time, the MAF or fuel-rate reading when the car has one, and the measured or physics torque. Brake pressure is never learned.
-- One state file per car on the SD card, named by a hash of the VIN. The VIN itself is never written.
+- One state file per car on the SD card, named by a hash of the VIN. The VIN itself is never written. A car without a VIN is keyed on a hash of its calibration ID and CVN (Mode 09 PIDs 04 and 06, `main/car_id.c`); with `CONFIG_OCM_LEGACY_CALID` or `"legacy_calid": true` in `config.json`, an older engine without a CVN is keyed on its calibration ID, protocol and supported PIDs. A car with no key gets no per-car learning: the drive runs with the generic models.
 - The state is saved at the end of each drive, every 5 minutes and at power-off.
 - At start-up the firmware compares the library's struct sizes with the header (`rsl_abi()` against `REV_SEOL_ABI`). If they differ, the learner stays off and the board says so in its event log.
-- If a drive runs without the learner (a model without the `z` output, the E.V model on the S3, safe mode), the board writes one event per drive: `REV-SeOL not learning on <model> <version>: <reason>`.
+- If a drive runs without the learner (a model without the `z` output, the E.V model on the S3, safe mode, a car it cannot identify), the board writes one event per drive: `REV-SeOL not learning on <model> <version>: <reason>`.
 
 The libraries are built with the same compiler flags as the rest of the firmware (ESP-IDF 6.1), with debug information stripped. If you change ESP-IDF's major version or the R.E.V model files, the library has to be rebuilt by the maintainers.
