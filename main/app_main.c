@@ -62,10 +62,12 @@ void status_get(app_status_t *out)
 
 /* BOOT button (GPIO0): tap = next page; hold 2 s = power off (deep sleep, BOOT wakes);
  * hold 8 s = forget the saved adapter. RESET is wired to the chip enable pin and always reboots. */
+#if !BOARD_MOSAICO
 static void set_shutdown(uint8_t stage)
 {
     STATUS_LOCK(); g_status.shutdown_stage = stage; STATUS_UNLOCK();
 }
+#endif
 
 /* Power-off you can see: "Turning off / Saving the drive" (LED breathes amber, caution: do not unplug) until the drive and
    the learned state are on the card, then "Off / Safe to unplug" for 1.5 s, then the backlight fades to black and the LED

@@ -623,18 +623,12 @@ static void learn_update(const ui_snap_t *s)
     ui_set_fmt(l_tspan, "span %.0f %%", (double)r->tank.span_pct);
 }
 
-/* ======================= R.E.V and E.V: one app per model (M1) =======================
- * Each model app shows its model, its self-test and a 64 px "Use" button. The button sends the Settings > MODEL request
- * (model_pick: the board task's ml_select_model, the USB door's MODEL SET path; refused while a drive runs) and reads
- * "In use" while its model runs. R.E.V adds its fuel learning, E.V what it answers. One mp_t per model: the shell can
- * build one model app while the other's objects still wait for their deferred delete. */
-
-/* the model request, shared by the Settings segment and both "Use" buttons; the board task answers in
-   mosaico_model_result_t */
+/* ======================= the model request =======================
+ * Settings > MODEL sends it (model_pick: the board task's ml_select_model, the USB door's MODEL SET path; refused while a
+ * drive runs); the board task answers in mosaico_model_result_t. */
 static int g_model_req = -1;                               /* requested id (-1 none) */
 static uint32_t g_model_gen;                               /* mosaico_model_result_t.gen when the request was sent */
 static char g_model_err[80];
-static bool g_model_dialog;                                /* sent by a "Use" button: a refusal opens a dialog */
 
 /* mossREV OS: every "not now" sheet comes from the runlevel lookup (os_core.h). A drive keeps the sheets' old text. */
 static bool os_refuse_sheet(os_svc_t svc, const char *action)
@@ -659,11 +653,10 @@ static void model_pick(int id)
     g_model_gen = r.gen;
     g_model_req = id;
     g_model_err[0] = 0;
-    g_model_dialog = false;
 }
 
-/* dialog: the caller is a model app (Settings shows the refusal in its MODEL line instead) */
-static void model_poll(bool dialog)
+/* Settings shows a refusal in its MODEL line */
+static void model_poll(void)
 {
     if (g_model_req < 0) return;
     mosaico_model_result_t r;
@@ -671,226 +664,6 @@ static void model_poll(bool dialog)
     if (r.gen == g_model_gen) return;                      /* the board task has not answered yet */
     if (!r.ok) snprintf(g_model_err, sizeof g_model_err, "%s", r.why);
     g_model_req = -1;
-    if (!r.ok && dialog && g_model_dialog) {
-        char q[112];
-        snprintf(q, sizeof q, "Not switched: %s.", r.why);
-        ui_confirm(q, "OK", NULL, NULL);
-        g_model_err[0] = 0;                                /* shown once */
-    }
-}
-
-/* page grid under the header: the MODEL and SELF-TEST cards, a status line, the model's own card, the Use button */
-#define MP_CARDS_H 106                                     /* 16 px floor (OS2b): inner 82 px for 18 + 27 + 18 + 18 */
-#define MP_LINE_Y  (DY + MP_CARDS_H + 5)
-#define MP_LINE_H  40
-#define MP_CARD_Y  (MP_LINE_Y + MP_LINE_H + 5)
-#define MP_CARD_H  116
-#define MP_USE_Y   (MP_CARD_Y + MP_CARD_H + 6)
-#define MP_USE_H   64
-_Static_assert(MP_USE_Y + MP_USE_H <= UI_H - UI_MARGIN, "the Use button runs off the page");
-
-enum { MP_USE_IN_USE = 0, MP_USE_OFFER, MP_USE_LOADING };
-typedef struct {
-    lv_obj_t *sub, *step, *card[2], *big[2], *l1[2], *l2[2], *ok, *line, *right, *n[3], *note, *note_r, *use, *use_lbl;
-    int use_state;                                         /* painted MP_USE_*, -1 before the first paint */
-} mp_t;
-static mp_t g_mp[ML_MODEL_COUNT];
-
-static const char *mp_tag(int id) { return id == ML_MODEL_REV ? "R.E.V" : "E.V"; }
-
-static void mp_use_paint(int id, int active)
-{
-    mp_t *v = &g_mp[id];
-    int st = g_model_req == id ? MP_USE_LOADING : active == id ? MP_USE_IN_USE : MP_USE_OFFER;
-    if (st == v->use_state || !v->use) return;
-    v->use_state = st;
-    uint32_t bg = st == MP_USE_OFFER ? UI_ORANGE : UI_THEME.track, edge = st == MP_USE_IN_USE ? UI_GREEN : st == MP_USE_OFFER ? UI_ORANGE : UI_THEME.dim;
-    lv_obj_set_style_bg_color(v->use, lv_color_hex(bg), 0);
-    lv_obj_set_style_bg_color(v->use, st == MP_USE_OFFER ? lv_color_mix(lv_color_hex(UI_THEME.press_tint), lv_color_hex(UI_ORANGE), 64)
-                                                          : lv_color_hex(bg), LV_STATE_PRESSED);
-    lv_obj_set_style_border_color(v->use, lv_color_hex(edge), 0);
-    if (st == MP_USE_IN_USE) { ui_set_text(v->use_lbl, LV_SYMBOL_OK "  In use"); ui_set_color(v->use_lbl, UI_GREEN); }
-    else if (st == MP_USE_OFFER) { ui_set_fmt(v->use_lbl, "Use %s", mp_tag(id)); ui_set_color(v->use_lbl, UI_BG); }
-    else { ui_set_fmt(v->use_lbl, "Loading CarMind %s ...", mp_tag(id)); ui_set_color(v->use_lbl, UI_MUTED); }
-}
-
-static void mp_use_cb(lv_event_t *e)
-{
-    int id = (int)(intptr_t)lv_event_get_user_data(e);
-    model_pick(id);                                        /* "In use": nothing to do; a drive: the dialog */
-    if (g_model_req == id) g_model_dialog = true;
-    mp_use_paint(id, ml_model_active());                   /* the tap shows at once, not on the next 1 s update */
-}
-
-static void mp_create(lv_obj_t *p, int id, const char *card_title, const char *const n[3])
-{
-    mp_t *v = &g_mp[id];
-    bool rev = id == ML_MODEL_REV;
-    v->use_state = -1;
-    lv_obj_t *t = d_header(p, mp_tag(id));
-    lv_obj_t *mk = d_after(t, lv_image_create(p));
-    lv_image_set_src(mk, rev ? &ocm_mark_rev_34 : &ocm_mark_ev_34);
-    v->sub = d_after(mk, ui_label(p, UI_THEME.f_label, UI_MUTED, ""));
-    v->step = d_right(p, "", UI_MUTED);
-    int hw = (DW - 8) / 2;
-    static const char *const R[2] = {"MODEL", "SELF-TEST"};
-    for (int k = 0; k < 2; k++) {
-        lv_obj_t *c = v->card[k] = d_card(p, DX + k * (hw + 8), DY, hw, MP_CARDS_H, UI_THEME.dim, true);
-        lv_obj_set_style_radius(c, 20, 0);
-        lv_obj_set_style_pad_ver(c, 10, 0);
-        d_lab(c, R[k], 0, 0, UI_MUTED);
-        v->big[k] = d_txt(c, UI_THEME.f_title, UI_TEXT, "--", 0, 17);
-        v->l1[k] = d_txt(c, UI_THEME.f_small, UI_TEXT, "", 0, 45);
-        v->l2[k] = d_txt(c, UI_THEME.f_small, UI_MUTED, "", 0, 63);
-    }
-    lv_obj_t *c = d_card(p, DX, MP_LINE_Y, DW, MP_LINE_H, UI_BORDER, false);
-    lv_obj_set_style_radius(c, 16, 0);
-    lv_obj_set_style_pad_ver(c, 0, 0);
-    lv_obj_t *ok = v->ok = ui_label(c, UI_THEME.f_value, UI_GREEN, LV_SYMBOL_OK);
-    lv_obj_align(ok, LV_ALIGN_LEFT_MID, 0, 0);
-    v->line = ui_label(c, UI_THEME.f_body, UI_TEXT, "");
-    lv_obj_align(v->line, LV_ALIGN_LEFT_MID, 30, 0);
-    v->right = ui_label(c, UI_THEME.f_label, UI_MUTED, "");
-    lv_obj_align(v->right, LV_ALIGN_RIGHT_MID, 0, 0);
-    c = d_card(p, DX, MP_CARD_Y, DW, MP_CARD_H, UI_BORDER, false);
-    d_lab(c, card_title, 0, 0, UI_ORANGE);
-    static const int NX[3] = {0, 136, 290};                /* "since last window" 143 px, the widest caption */
-    for (int k = 0; k < 3; k++) {
-        v->n[k] = d_txt(c, UI_THEME.f_large, UI_TEXT, "--", NX[k], 20);
-        d_txt(c, UI_THEME.f_small, UI_MUTED, n[k], NX[k], 52);
-    }
-    v->note = d_txt(c, UI_THEME.f_small, UI_MUTED, "", 0, 72);
-    v->note_r = ui_label(c, UI_THEME.f_small, UI_MUTED, "");
-    lv_obj_align(v->note_r, LV_ALIGN_TOP_RIGHT, 0, 72);
-    lv_obj_t *b = v->use = lv_button_create(p);
-    lv_obj_set_pos(b, DX, MP_USE_Y);
-    lv_obj_set_size(b, DW, MP_USE_H);
-    lv_obj_set_style_radius(b, UI_THEME.radius_row, 0);
-    lv_obj_set_style_border_width(b, UI_THEME.border_accent, 0);
-    lv_obj_set_style_shadow_width(b, 0, 0);
-    lv_obj_add_event_cb(b, mp_use_cb, LV_EVENT_CLICKED, (void *)(intptr_t)id);
-    v->use_lbl = ui_label(b, UI_THEME.f_value, UI_TEXT, "");
-    lv_obj_center(v->use_lbl);
-    mp_use_paint(id, ml_model_active());
-}
-
-/* the part both model pages share; returns true while this page's model runs */
-static bool mp_update(const ui_snap_t *s, int id)
-{
-    mp_t *v = &g_mp[id];
-    const ml_stats_t *m = &s->ml;
-    const char *other = mp_tag(id == ML_MODEL_REV ? ML_MODEL_EV : ML_MODEL_REV);
-    model_poll(true);
-    bool on = s->model == id, ready = on && m->ready;
-    ui_set_text(v->sub, on ? "in use" : "not active");
-    ui_set_color(v->sub, on ? UI_MUTED : UI_WARN);
-    if (!on) ui_set_fmt(v->step, "%s in use", other);
-    else if (m->windows) ui_set_fmt(v->step, "%lu windows", (unsigned long)m->windows);   /* the run time: Board's deadline table */
-    else ui_set_text(v->step, m->ready ? "no windows yet" : "not loaded");
-    int t = ready ? ml_selftest_state() : -1;
-    uint32_t edge[2] = {ready ? UI_GREEN : on ? UI_THEME.dim : UI_WARN, t > 0 ? UI_GREEN : t == 0 ? UI_WARN : UI_THEME.dim};
-    for (int k = 0; k < 2; k++)
-        if (lv_color_to_u32(lv_obj_get_style_border_color(v->card[k], 0)) != lv_color_to_u32(lv_color_hex(edge[k])))
-            lv_obj_set_style_border_color(v->card[k], lv_color_hex(edge[k]), 0);
-    ui_set_text(v->big[0], ready ? ml_model_name(id) : on ? "--" : "Not active");
-    ui_set_color(v->big[0], on ? UI_TEXT : UI_WARN);
-    ui_set_text(v->l1[0], model_file_name(id));
-    if (on) ui_set_fmt(v->l2[0], "%s, %s", ml_model_target(id), m->ready ? "loaded" : "not loaded");
-    else ui_set_fmt(v->l2[0], "%s runs now", other);
-    ui_set_text(v->big[1], ready ? selftest_word() : "--");
-    if (ready && m->selftest_us) ui_set_fmt(v->l1[1], "one run %.1f ms", m->selftest_us / 1000.0); else ui_set_text(v->l1[1], "");
-    if (t >= 0) ui_set_text(v->l2[1], "= PC simulation, 1 LSB");    /* the card leaves 180 px at 16 */
-    else if (on) ui_set_text(v->l2[1], "");
-    else ui_set_fmt(v->l2[1], "runs when %s loads", mp_tag(id));
-    ui_set_text(v->ok, on ? LV_SYMBOL_OK : LV_SYMBOL_PAUSE);
-    ui_set_color(v->ok, on ? UI_GREEN : UI_WARN);
-    mp_use_paint(id, s->model);
-    return on;
-}
-
-/* R.E.V: the model, its self-test and the fuel learning it does in this car */
-static void rev_create(lv_obj_t *p)
-{
-#if CONFIG_CARMIND_REV_AOL
-    static const char *const N[3] = {"driving lessons", "fuel lessons", "torque lessons"};   /* Edge-SeOL, rev_aol.c */
-    mp_create(p, ML_MODEL_REV, "WHAT R.E.V LEARNS IN THIS CAR", N);
-#else
-    static const char *const N[3] = {"updates taken", "kept as is", "pairs seen"};   /* rev_learn.c: commits, kept, pairs */
-    mp_create(p, ML_MODEL_REV, "FUEL LEARNING IN THIS CAR", N);
-#endif
-}
-
-/* a model's learning page (R.E.V, and E.V when it has z): what the learners do in this car on that model */
-static void mp_learn_update(const ui_snap_t *s, int id)
-{
-    mp_t *v = &g_mp[id];
-    const rev_status_t *r = &s->rs;
-    /* the other model in use: this one is not loaded, its learning is paused and everything it learned stays as saved */
-    bool on = mp_update(s, id);
-#if CONFIG_CARMIND_REV_AOL
-    const aol_info_t *a = &s->ai;
-    (void)r;
-    /* plain words: what the learner does now, what it answers, and how that differs from the model as shipped */
-    if (!on) ui_set_text(v->line, "Not active: what it learned is kept");
-    else if (!a->have) ui_set_text(v->line, "Waiting for a drive");
-    else if (!a->ready) ui_set_fmt(v->line, "Getting to know this car: %lu of %d",
-                                   (unsigned long)(a->t_windows < AOL_CAL ? a->t_windows : AOL_CAL), AOL_CAL);
-    else ui_set_text(v->line, "Learning from your driving");
-    if (on && a->ready) ui_set_text(v->right, "time teacher");
-    else ui_set_text(v->right, "");
-    ui_set_fmt(v->n[0], "%lu", (unsigned long)a->t_updates);
-    ui_set_fmt(v->n[1], "%lu", (unsigned long)a->fuel_updates);
-    ui_set_fmt(v->n[2], "%lu", (unsigned long)a->torque_updates);
-    if (a->cls >= 0 && a->cls < 4 && a->cls0 >= 0 && a->cls0 < 4) {
-        if (a->cls == a->cls0) ui_set_fmt(v->note, "Now %s, as shipped", STYLE_WORD[a->cls]);
-        else ui_set_fmt(v->note, "Now %s, shipped: %s", STYLE_WORD[a->cls], STYLE_WORD[a->cls0]);
-    } else ui_set_text(v->note, "No answer yet");
-    if (a->seen) ui_set_fmt(v->note_r, "%lu of %lu changed", (unsigned long)a->changed, (unsigned long)a->seen);
-    else ui_set_text(v->note_r, "");
-#else
-    if (on) ui_set_text(v->line, r->learning ? "Learning fuel use in this car" : r->safe ? "Learning off: safe mode" : "Learning off");
-    else ui_set_text(v->line, "Not active: learned values are kept");
-    ui_set_text(v->right, !on ? "" : s->ml.z_ok ? "z output yes" : "z output no");
-    ui_set_fmt(v->n[0], "%lu", (unsigned long)r->commits);
-    ui_set_fmt(v->n[1], "%lu", (unsigned long)r->kept);
-    ui_set_fmt(v->n[2], "%lu", (unsigned long)r->pairs);
-    ui_set_text(v->note, r->saved ? "Saved on the board" : r->enabled ? "Not saved yet" : "Learning off");
-    ui_set_fmt(v->note_r, "%lu reset%s to factory", (unsigned long)r->resets, r->resets == 1 ? "" : "s");
-#endif
-}
-
-static void rev_update(const ui_snap_t *s) { mp_learn_update(s, ML_MODEL_REV); }
-
-/* E.V: the model, its self-test and, when it has z (), the same learners as R.E.V */
-static void ev_create(lv_obj_t *p)
-{
-#if CONFIG_CARMIND_REV_AOL
-    if (ev_learns()) {
-        static const char *const L[3] = {"driving lessons", "fuel lessons", "torque lessons"};
-        mp_create(p, ML_MODEL_EV, "WHAT E.V LEARNS IN THIS CAR", L);
-        return;
-    }
-#endif
-    static const char *const N[3] = {"windows read", "since last window", "one run"};
-    mp_create(p, ML_MODEL_EV, "WHAT E.V ANSWERS", N);
-}
-
-static void ev_update(const ui_snap_t *s)
-{
-#if CONFIG_CARMIND_REV_AOL
-    if (ev_learns()) { mp_learn_update(s, ML_MODEL_EV); return; }
-#endif
-    mp_t *v = &g_mp[ML_MODEL_EV];
-    const ml_stats_t *m = &s->ml;
-    bool on = mp_update(s, ML_MODEL_EV);
-    ui_set_text(v->line, on ? "Runs as shipped, no learning" : "Not active");
-    ui_set_text(v->right, on ? "fixed weights" : "");
-    if (on) ui_set_fmt(v->n[0], "%lu", (unsigned long)m->windows); else ui_set_text(v->n[0], "--");
-    if (on && m->last_class >= 0 && m->last_at_ms) ui_set_fmt(v->n[1], "%lld s", (long long)((s->now_ms - m->last_at_ms) / 1000));
-    else ui_set_text(v->n[1], "--");
-    if (on && m->windows) ui_set_fmt(v->n[2], "%.1f ms", m->last_us / 1000.0); else ui_set_text(v->n[2], "--");
-    ui_set_text(v->note, on ? "R.E.V pauses, its learned values stay saved." : "R.E.V runs now. These start when E.V loads.");
-    ui_set_text(v->note_r, "");
 }
 
 /* ======================= Live ======================= */
@@ -948,87 +721,6 @@ static void live_update(const ui_snap_t *s)
         if (ok) ui_set_fmt(lv_v[k], k == 4 ? "%.1f %s" : "%.0f %s", (double)v, U[k]); else ui_set_text(lv_v[k], "--");
     }
 }
-
-/* ======================= Fuel ======================= */
-static lv_obj_t *f_tag, *f_src_note, *f_use, *f_drive_note, *f_cal_note, *f_lb, *f_fb, *f_lv, *f_fv, *f_verdict;
-static d_val_t f_rate, f_drive, f_cal;
-
-static void fuel_create(lv_obj_t *p)
-{
-    d_header(p, "Fuel");
-    f_tag = ui_pill(s_hr, "--", UI_MUTED);
-    lv_obj_t *c = d_card(p, DX, DY, DW, 112, UI_ORANGE, true);
-    d_lab(c, "FUEL RATE NOW", 0, 0, UI_ORANGE);
-    f_rate = d_value(c, UI_THEME.f_hero, "L/h", 0, 14);
-    f_src_note = d_txt(c, UI_THEME.f_small, UI_MUTED, "", 0, 72);
-    lv_obj_t *l = d_lab(c, "USE NOW", 0, 0, UI_MUTED);
-    lv_obj_align(l, LV_ALIGN_TOP_RIGHT, 0, 0);
-    f_use = ui_label(c, UI_THEME.f_large, UI_TEXT, "--");
-    lv_obj_align(f_use, LV_ALIGN_TOP_RIGHT, 0, 18);
-    l = ui_label(c, UI_THEME.f_label, UI_MUTED, "L/100 km");
-    lv_obj_align(l, LV_ALIGN_TOP_RIGHT, 0, 54);
-    int hw = (DW - 8) / 2;
-    c = d_card(p, DX, DY + 120, hw, 88, UI_BORDER, false);
-    d_lab(c, "THIS DRIVE", 0, 0, UI_MUTED);
-    f_drive = d_value(c, UI_THEME.f_large, "", 0, 14);
-    f_drive_note = d_txt(c, UI_THEME.f_small, UI_MUTED, "", 0, 48);
-    c = d_card(p, DX + hw + 8, DY + 120, hw, 88, UI_BORDER, false);
-    d_lab(c, "FILL-UPS", 0, 0, UI_MUTED);
-    f_cal = d_value(c, UI_THEME.f_large, "factor", 0, 14);
-    f_cal_note = d_txt(c, UI_THEME.f_small, UI_MUTED, "", 0, 48);
-    c = d_card(p, DX, DY + 216, DW, 126, UI_BORDER, false);
-    d_lab(c, "LEARNER VS FACTORY MODEL, ERROR", 0, 0, UI_MUTED);
-    d_txt(c, UI_THEME.f_label, UI_GREEN, "Learned", 0, 24);
-    f_lb = d_bar(c, 80, 29, 230, 10, UI_GREEN, 1000);
-    f_lv = ui_label(c, UI_THEME.f_label, UI_TEXT, "--");
-    lv_obj_align(f_lv, LV_ALIGN_TOP_RIGHT, 0, 24);
-    d_txt(c, UI_THEME.f_label, UI_MUTED, "Factory", 0, 50);
-    f_fb = d_bar(c, 80, 55, 230, 10, UI_THEME.dim, 1000);
-    f_fv = ui_label(c, UI_THEME.f_label, UI_TEXT, "--");
-    lv_obj_align(f_fv, LV_ALIGN_TOP_RIGHT, 0, 50);
-    f_verdict = d_txt(c, UI_THEME.f_label, UI_GREEN, "", 0, 80);
-}
-
-static void fuel_update(const ui_snap_t *s)
-{
-    const obd_values_t *o = &s->st->obd;
-    const ml_stats_t *m = &s->ml;
-    bool live = s->obd_live && o->fuel_lph_calc >= 0;
-    char b[24];
-    if (live) snprintf(b, sizeof b, "%.1f", (double)o->fuel_lph_calc); else snprintf(b, sizeof b, "--");
-    d_value_set(&f_rate, b);
-    const char *src = live ? fuel_src_name((fuel_src_t)o->fuel_src) : "";
-    if (live) {
-        char up[12]; int i = 0;
-        for (; i < 11 && src[i]; i++) up[i] = (char)toupper((unsigned char)src[i]);
-        up[i] = 0;
-        pill_set(f_tag, up, econ_src_is_estimate((fuel_src_t)o->fuel_src) ? UI_ORANGE : UI_GREEN);
-        ui_set_fmt(f_src_note, "source: %s", src);
-    } else { pill_set(f_tag, "NO SOURCE", UI_MUTED); ui_set_text(f_src_note, "no fuel figure: needs a drive"); }
-    if (s->obd_live && o->econ_inst_kpl > 0.5f) ui_set_fmt(f_use, "%.1f", 100.0 / o->econ_inst_kpl); else ui_set_text(f_use, "--");
-    const char *u = ui_econ(o->econ_trip_kpl, b, sizeof b);
-    d_value_set(&f_drive, b);
-    ui_set_text(f_drive.u, u);
-    if (o->trip_km > 0.01) ui_set_fmt(f_drive_note, "%.1f L over %.0f km", (double)o->trip_fuel_l, o->trip_km); else ui_set_text(f_drive_note, "no distance yet");
-    snprintf(b, sizeof b, "%.2f", (double)s->rs.cal);
-    d_value_set(&f_cal, b);
-    ui_set_fmt(f_cal_note, "from %d fill-up%s", s->rs.used, s->rs.used == 1 ? "" : "s");
-    const rev_status_t *r = &s->rs;
-    if (r->n_err[0] && r->n_err[1]) {
-        float el = sqrtf(r->err[1] / r->n_err[1]), ef = sqrtf(r->err[0] / r->n_err[0]), mx = fmaxf(fmaxf(el, ef), 0.01f) * 1.4f;
-        bar_set(f_lb, (int)(el / mx * 1000)); bar_set(f_fb, (int)(ef / mx * 1000));
-        ui_set_fmt(f_lv, "%.2f L/h", (double)el); ui_set_fmt(f_fv, "%.2f L/h", (double)ef);
-        int d = ef > 0 ? (int)lroundf(100 * (ef - el) / ef) : 0;
-        if (d >= 0) ui_set_fmt(f_verdict, "%d %% lower error than factory on this car", d); else ui_set_fmt(f_verdict, "%d %% higher error than factory so far", -d);
-        ui_set_color(f_verdict, d >= 0 ? UI_GREEN : UI_WARN);
-    } else {
-        bar_set(f_lb, 0); bar_set(f_fb, 0); ui_set_text(f_lv, "--"); ui_set_text(f_fv, "--");
-        ui_set_text(f_verdict, !learner_on(s) ? "learning is off" : m->learned_ok ? "comparing: needs measured fuel labels"
-                                                                                              : "learner waits for measured fuel labels");
-        ui_set_color(f_verdict, UI_MUTED);
-    }
-}
-
 
 /* ======================= Brakes and torque: 60 s line with a translucent area (a bar series under the line) ====== */
 static lv_obj_t *br_ch[2], *br_area[2], *br_tag[2], *br_note[2], *br_peak[2];
@@ -1203,152 +895,6 @@ static void brakes_update(const ui_snap_t *s)
     mosaico_drive_live(&be, &hb);
     ui_set_fmt(br_note[0], "drive: %d braking%s, %d hard", be, be == 1 ? "" : "s", hb);
     brakes_wear_update();
-}
-
-/* ======================= Trip ======================= */
-static lv_obj_t *t_log_dot, *t_log, *t_on, *t_tv[3], *t_tu[3], *t_sess, *t_rows;
-static d_val_t t_dist;
-
-static void trip_create(lv_obj_t *p)
-{
-    lv_obj_t *t = d_header(p, "Trip");
-    d_after(t, ui_label(p, UI_THEME.f_label, UI_MUTED, "this drive so far"));
-    t_log = d_right(p, "", UI_GREEN);
-    t_log_dot = d_before(t_log, d_dot(p, UI_GREEN));
-    lv_obj_t *c = d_card(p, DX, DY, DW, 96, UI_THEME.section[SEC_CYAN], true);
-    d_lab(c, "DISTANCE", 0, 0, UI_THEME.section[SEC_CYAN]);
-    t_dist = d_value(c, UI_THEME.f_hero, "km", 0, 14);
-    lv_obj_t *l = d_lab(c, "ENGINE ON", 0, 0, UI_MUTED);
-    lv_obj_align(l, LV_ALIGN_TOP_RIGHT, 0, 0);
-    t_on = ui_label(c, UI_THEME.f_big, UI_TEXT, "--");
-    lv_obj_align(t_on, LV_ALIGN_TOP_RIGHT, 0, 22);
-    int w3 = (DW - 16) / 3;
-    static const char *const L[3] = {"AVG SPEED", "FUEL USED", "ECONOMY"};
-    for (int k = 0; k < 3; k++) {
-        c = d_card(p, DX + k * (w3 + 8), DY + 104, w3, 88, UI_BORDER, false);
-        d_lab(c, L[k], 0, 0, UI_MUTED);
-        t_tv[k] = d_txt(c, UI_THEME.f_large, UI_TEXT, "--", 0, 16);
-        t_tu[k] = d_txt(c, UI_THEME.f_small, UI_MUTED, "", 0, 50);
-    }
-    c = d_card(p, DX, DY + 200, DW, 142, UI_BORDER, false);
-    d_lab(c, "WHEN THE DRIVE ENDS", 0, 0, UI_MUTED);
-    l = d_txt(c, UI_THEME.f_body, UI_TEXT, 
-                                           "Hold End drive for one second. The drive is saved, and Drive summary "
-                                           
-                                           "opens with the graphs.", 0, 22);
-    lv_obj_set_width(l, DW - 28);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
-    t_sess = d_txt(c, UI_THEME.f_label, UI_MUTED, "", 0, 96);
-    t_rows = ui_label(c, UI_THEME.f_label, UI_MUTED, "");
-    lv_obj_align(t_rows, LV_ALIGN_TOP_RIGHT, 0, 96);
-}
-
-static void trip_update(const ui_snap_t *s)
-{
-    const obd_values_t *o = &s->st->obd;
-    ui_set_text(t_log, s->drive_active ? "Logging" : "Not in a drive");
-    ui_set_color(t_log, s->drive_active ? UI_GREEN : UI_MUTED);
-    ui_set_bg(t_log_dot, s->drive_active ? UI_GREEN : UI_THEME.dim);
-    char b[16];
-    if (o->trip_km > 0.005) snprintf(b, sizeof b, "%.1f", o->trip_km); else snprintf(b, sizeof b, "--");
-    d_value_set(&t_dist, b);
-    bool rt = have_f(s, F_run_time);
-    if (rt) ui_set_fmt(t_on, "%d:%02d", (int)(fv(s, F_run_time) / 3600), (int)fmodf(fv(s, F_run_time) / 60, 60)); else ui_set_text(t_on, "--");
-    if (rt && fv(s, F_run_time) > 60 && o->trip_km > 0.05) ui_set_fmt(t_tv[0], "%.0f", o->trip_km / (fv(s, F_run_time) / 3600.0)); else ui_set_text(t_tv[0], "--");
-    ui_set_text(t_tu[0], "km/h");
-    if (o->trip_km > 0.005) ui_set_fmt(t_tv[1], "%.2f", (double)o->trip_fuel_l); else ui_set_text(t_tv[1], "--");
-    ui_set_text(t_tu[1], "L");
-    const char *u = ui_econ(o->econ_trip_kpl, b, sizeof b);
-    ui_set_text(t_tv[2], b);
-    ui_set_text(t_tu[2], u);
-    if (s->st->sd_mounted) { ui_set_fmt(t_sess, "Session s%06lu", (unsigned long)s->st->session_id); ui_set_fmt(t_rows, "%lu rows", (unsigned long)s->st->rows_written); }
-    else { ui_set_text(t_sess, "no log storage"); ui_set_text(t_rows, ""); }
-}
-
-/* ======================= Engine ======================= */
-static lv_obj_t *e_mil, *e_card, *e_lab, *e_code, *e_desc, *e_cause, *e_chip[3], *e_sv[6], *e_su[6];
-
-static int count_codes(const char *s)
-{
-    int n = 0;
-    for (const char *p = s; p && *p;) { while (*p == ' ') p++; if (!*p) break; n++; while (*p && *p != ' ') p++; }
-    return n;
-}
-
-static void engine_create(lv_obj_t *p)
-{
-    d_header(p, "Engine");
-    e_mil = d_right(p, "", UI_MUTED);
-    /* 16 px text floor (OS2b): the code card 170 px (the cause in two lines, cut with dots), sensor cards 78 px */
-    lv_obj_t *c = e_card = d_card(p, DX, DY, DW, 170, UI_THEME.dim, true);
-    e_lab = d_lab(c, "TROUBLE CODES", 0, 0, UI_MUTED);
-    e_code = d_txt(c, UI_THEME.f_big, UI_TEXT, "", 0, 16);
-    e_desc = d_txt(c, UI_THEME.f_body, UI_TEXT, "", 0, 56);
-    lv_obj_set_width(e_desc, DW - 32);
-    lv_label_set_long_mode(e_desc, LV_LABEL_LONG_DOT);
-    lv_obj_set_height(e_desc, lv_font_get_line_height(UI_THEME.f_body));   /* one line: LVGL wraps a dots label of content height */
-    e_cause = d_txt(c, UI_THEME.f_small, UI_MUTED, "", 0, 78);
-    lv_obj_set_size(e_cause, DW - 36, 2 * lv_font_get_line_height(UI_THEME.f_small));
-    lv_label_set_long_mode(e_cause, LV_LABEL_LONG_DOT);
-    for (int k = 0; k < 3; k++) {
-        e_chip[k] = at(ui_pill(c, "", UI_THEME.dim), k * 128, 116);
-        ui_set_color(e_chip[k], UI_TEXT);
-    }
-    int w3 = (DW - 16) / 3;
-    static const char *const L[6] = {"BATTERY", "INTAKE AIR", "AIRFLOW", "MANIFOLD", "SHORT TRIM", "LONG TRIM"};
-    static const char *const U[6] = {"V", "C", "g/s", "kPa", "%", "%"};
-    for (int k = 0; k < 6; k++) {
-        c = d_card(p, DX + (k % 3) * (w3 + 8), DY + 178 + (k / 3) * 86, w3, 78, UI_BORDER, false);
-        lv_obj_set_style_radius(c, 16, 0);
-        lv_obj_set_style_text_letter_space(d_lab(c, L[k], 0, 0, UI_MUTED), 1, 0);   /* "SHORT TRIM" in the 111 px card */
-        e_sv[k] = d_txt(c, UI_THEME.f_title, UI_TEXT, "--", 0, 22);
-        e_su[k] = ui_label(c, UI_THEME.f_small, UI_MUTED, U[k]);
-        lv_obj_align_to(e_su[k], e_sv[k], LV_ALIGN_OUT_RIGHT_BOTTOM, 4, -3);
-    }
-}
-
-static void engine_update(const ui_snap_t *s)
-{
-    const obd_values_t *o = &s->st->obd;
-    const fault_report_t *r = &s->st->faults;
-    uint32_t mc = !o->status_valid ? UI_MUTED : o->mil_on ? UI_WARN : UI_GREEN;
-    ui_set_text(e_mil, !o->status_valid ? "MIL not read" : o->mil_on ? LV_SYMBOL_WARNING " CHECK ENGINE ON" : "MIL off");
-    ui_set_color(e_mil, mc);
-    uint32_t bc = !o->status_valid ? UI_THEME.dim : mc;
-    if (lv_color_to_u32(lv_obj_get_style_border_color(e_card, 0)) != lv_color_to_u32(lv_color_hex(bc))) lv_obj_set_style_border_color(e_card, lv_color_hex(bc), 0);
-    ui_set_color(e_lab, o->status_valid ? mc : UI_MUTED);
-    int ns = count_codes(o->dtcs), np = count_codes(o->pending_dtcs), nperm = count_codes(o->permanent_dtcs);
-    if (r->n) {
-        ui_set_text(e_code, r->faults[0].code);
-        ui_set_color(e_code, UI_TEXT);
-        ui_set_text(e_desc, r->faults[0].desc);
-        ui_set_fmt(e_cause, "%s%s%s", r->insight, r->insight[0] && r->faults[0].cause ? " Likely: " : "", r->faults[0].cause ? r->faults[0].cause : "");
-    } else if (o->status_valid || o->dtcs[0]) {
-        ui_set_text(e_code, "No stored codes");
-        ui_set_color(e_code, UI_GREEN);
-        ui_set_text(e_desc, "");
-        ui_set_text(e_cause, "Read from the car's engine computer.");
-    } else {
-        ui_set_text(e_code, "--");
-        ui_set_color(e_code, UI_MUTED);
-        ui_set_text(e_desc, "");
-        ui_set_text(e_cause, "Codes are read once the car answers.");
-    }
-    ui_set_fmt(e_chip[0], "stored %d", ns);
-    ui_set_fmt(e_chip[1], "pending %d", np);
-    ui_set_fmt(e_chip[2], "permanent %d", nperm);
-    const int F[5] = {F_iat, F_maf, F_map, F_stft1, F_ltft1};
-    for (int k = 0; k < 6; k++) {
-        bool ok; float v;
-        if (k == 0) { ok = s->obd_live && o->adapter_v_valid; v = o->adapter_voltage_v; }
-        else { ok = have_f(s, F[k - 1]); v = fv(s, F[k - 1]); }
-        if (!ok) ui_set_text(e_sv[k], "--");
-        else if (k == 0 || k == 2) ui_set_fmt(e_sv[k], "%.1f", (double)v);
-        else if (k >= 4) ui_set_fmt(e_sv[k], "%+.0f", (double)v);
-        else ui_set_fmt(e_sv[k], "%.0f", (double)v);
-        ui_set_color(e_sv[k], k == 5 && ok && fabsf(v) > 10 ? UI_WARN : UI_TEXT);
-        lv_obj_align_to(e_su[k], e_sv[k], LV_ALIGN_OUT_RIGHT_BOTTOM, 4, -3);
-    }
 }
 
 /* ======================= Board: flex columns and rows; the deadline table is an lv grid sized to its texts ======= */
@@ -2753,7 +2299,6 @@ static void sm_fill(void)
     lv_obj_clean(sm_p1);
     lv_obj_clean(sm_p2);
     ev_foot = NULL;
-    char b[48];
     if (!sm.ok) {
         ui_set_text(sm_hdr, "no drive yet");
         lv_obj_t *l = d_txt(sm_p1, UI_THEME.f_body, UI_MUTED, "No drive has ended since the board started. Hold End drive on "
@@ -3983,7 +3528,7 @@ static void settings_update(const ui_snap_t *s)
         if (bl) ui_set_text(bl, stopped ? LV_SYMBOL_PLAY " Start logging" : LV_SYMBOL_STOP " Stop logging");
     }
     clock_show(st);
-    model_poll(false);
+    model_poll();
     model_show(s->model, s->ml.ready);
 }
 

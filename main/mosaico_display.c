@@ -1567,7 +1567,7 @@ static void power_sheet_cb(lv_event_t *e)
     card_label(r, "POWER", UI_THEME.section[SEC_AMBER]);
     ui_label(r, UI_THEME.f_small, UI_MUTED, UI_SIM_BATT ? "SIMULATED  tap to close" : "tap to close");
     bool meas = g->ok && !(g->ma > -5 && g->ma < 5);
-    char b[64];
+    char b[72];                                          /* the longest line, gauge time to empty, is 65 */
     if (!g->ok) snprintf(b, sizeof b, "gauge not read");
     else if (!meas) snprintf(b, sizeof b, "%.2f V   on USB (current not measured)", g->mv / 1000.0);
     else snprintf(b, sizeof b, "%.2f V   %d mA   %.2f W", g->mv / 1000.0, abs(g->ma), g->mv * fabs((double)g->ma) / 1e6);
