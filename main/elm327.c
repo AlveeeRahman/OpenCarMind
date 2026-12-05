@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "elm327.h"
+#include "elm_filter.h"
 #include "obd_ble.h"
 #include "econ.h"
 #include "obd_fresh.h"
@@ -143,6 +144,9 @@ static char              s_explore_proto;     /* protocol digit that answered wh
 EXT_RAM_BSS_ATTR static char s_explore_json[256];
 static volatile uint32_t s_link_epoch;
 static volatile int64_t  s_link_up_ms;
+static bool s_filter_reset_needed;
+static bool s_filter_blocked;
+static uint32_t s_filter_blocked_epoch;
 
 static void show_prompt(const char *text, uint32_t ms)
 {
@@ -176,29 +180,28 @@ void elm_link_changed(bool up)
     if (up) xEventGroupSetBits(s_ev, LINK_UP_BIT);
 }
 
-int elm_transact(const char *cmd, char *resp, size_t resp_sz, uint32_t timeout_ms)
+static bool same_link(uint32_t epoch)
 {
-    if (!s_link_up) return -2;
-    /* bounded: one transaction holds the lock for at most timeout_ms, so waiting longer than that means it is stuck */
-    if (xSemaphoreTake(s_txn_lock, pdMS_TO_TICKS(timeout_ms + 1000)) != pdTRUE) {
-        ESP_LOGW(TAG, "ELM busy, '%s' skipped", cmd);
-        return -1;
-    }
+    return s_link_up && s_link_epoch == epoch;
+}
+
+static int transact_locked(uint32_t epoch, const char *cmd, char *resp, size_t resp_sz,
+                           uint32_t timeout_ms)
+{
+    if (!same_link(epoch)) return -2;
     xStreamBufferReset(s_rx);
 
     char tx[48];
     int n = snprintf(tx, sizeof tx, "%s\r", cmd);
-    if (obd_ble_write((const uint8_t *)tx, n) != 0) {
-        xSemaphoreGive(s_txn_lock);
-        return -2;
-    }
+    if (n < 0 || (size_t)n >= sizeof tx) return -1;
+    if (obd_ble_write((const uint8_t *)tx, (size_t)n, epoch) != 0) return -2;
 
     size_t used = 0;
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
-    bool got_prompt = false;
+    bool got_prompt = false, overflow = false;
     while (!got_prompt) {
         int64_t left = deadline - esp_timer_get_time();
-        if (left <= 0 || !s_link_up) break;
+        if (left <= 0 || !same_link(epoch)) break;
         uint8_t chunk[64];
         size_t r = xStreamBufferReceive(s_rx, chunk, sizeof chunk, pdMS_TO_TICKS(left / 1000 + 1));
         for (size_t i = 0; i < r; i++) {
@@ -206,15 +209,16 @@ int elm_transact(const char *cmd, char *resp, size_t resp_sz, uint32_t timeout_m
             if (c == '>') { got_prompt = true; break; }
             if (c == '\0') continue;
             if (used + 1 < resp_sz) resp[used++] = c;
+            else overflow = true;
         }
     }
     resp[used] = 0;
-    xSemaphoreGive(s_txn_lock);
     sched_kick();             /* a bounded step finished: the poll cycle is slow at worst, not hung */
 
-    if (!got_prompt) {
-        ESP_LOGW(TAG, "timeout on '%s' (got '%s')", cmd, resp);
-        return s_link_up ? -1 : -2;
+    if (!same_link(epoch)) { resp[0] = 0; return -2; }
+    if (!got_prompt || overflow) {
+        ESP_LOGW(TAG, "incomplete reply on '%s'", cmd);
+        return -1;
     }
 #if BOARD_MOSAICO
     if (cmd[0] == '0' && cmd[1] == '1')                 /* mode 01 requests only: their round trip is the link head's input */
@@ -232,6 +236,55 @@ int elm_transact(const char *cmd, char *resp, size_t resp_sz, uint32_t timeout_m
     while (w > resp && w[-1] == '\n') w--;
     *w = 0;
     return (int)(w - resp);
+}
+
+int elm_transact(const char *cmd, char *resp, size_t resp_sz, uint32_t timeout_ms)
+{
+    if (!s_link_up) return -2;
+    uint32_t epoch = s_link_epoch;
+    if (xSemaphoreTake(s_txn_lock, pdMS_TO_TICKS(timeout_ms + 1000)) != pdTRUE) {
+        ESP_LOGW(TAG, "ELM busy, '%s' skipped", cmd);
+        return -1;
+    }
+    int rc = -1;
+    bool reset = strcmp(cmd, "ATZ") == 0;
+    if (!s_filter_reset_needed || reset)
+        rc = transact_locked(epoch, cmd, resp, resp_sz, timeout_ms);
+    if (s_filter_reset_needed && reset && rc >= 0) {
+        if (elm_filter_reset_reply(resp)) s_filter_reset_needed = false;
+        else rc = -1;
+    }
+    xSemaphoreGive(s_txn_lock);
+    return rc;
+}
+
+static elm_filter_link_t filter_link(uint32_t epoch)
+{
+    if (!same_link(epoch)) return ELM_FILTER_LINK_CHANGED;
+    return s_halt || s_explore_req ? ELM_FILTER_STOPPING : ELM_FILTER_ACTIVE;
+}
+
+static int transact_filtered(uint32_t epoch, const char *address, const char *cmd,
+                             char *resp, size_t cap)
+{
+    if (strlen(s_default_header) != 3 || !same_link(epoch)) return ELM_FILTER_FAILED;
+    uint32_t timeout = CONFIG_OBD_ELM_TIMEOUT_MS;
+    if (xSemaphoreTake(s_txn_lock, pdMS_TO_TICKS(timeout + 1000)) != pdTRUE)
+        return ELM_FILTER_FAILED;
+    int rc = ELM_FILTER_FAILED;
+    if (!s_filter_reset_needed && !(s_filter_blocked && s_filter_blocked_epoch == epoch)) {
+        static const elm_filter_io_t io = {transact_locked, filter_link};
+        rc = elm_filter_read(&io, epoch, address, cmd, resp, cap, timeout);
+        s_cur_header[0] = 0; /* The scoped poll may have changed the transmit header. */
+        if (rc == ELM_FILTER_UNSUPPORTED || rc == ELM_FILTER_RESET_REQUIRED) {
+            s_filter_blocked = true;
+            s_filter_blocked_epoch = epoch;
+        }
+        if (rc == ELM_FILTER_RESET_REQUIRED || rc == ELM_FILTER_DISCONNECTED)
+            s_filter_reset_needed = true;
+    }
+    xSemaphoreGive(s_txn_lock);
+    return rc;
 }
 
 /* ------------------------------------------------------------------ parsing helpers */
@@ -409,21 +462,37 @@ static void set_header(const char *hdr)
 
 static void poll_custom(size_t idx)
 {
-    custom_pid_t *c = &s_custom[idx];
-    if (c->header[0]) {
-        if (!s_default_header[0]) return;        /* header switching only on CAN */
-        set_header(c->header);
-    } else if (strcmp(s_cur_header, s_poll_header) != 0) {
-        set_header(s_poll_header);
-    }
+    const custom_pid_t *c = &s_custom[idx];
+    bool filtered = c->header[3] == '/';
+    uint32_t epoch = s_link_epoch;
     char resp[256];
-    int rc = elm_transact(c->cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS);
+    int rc;
+    if (filtered) {
+        STATUS_LOCK(); g_status.obd.custom_valid &= ~(1u << idx); STATUS_UNLOCK();
+        rc = transact_filtered(epoch, c->header, c->cmd, resp, sizeof resp);
+        if (rc == ELM_FILTER_UNSUPPORTED || rc == ELM_FILTER_RESET_REQUIRED) {
+            STATUS_LOCK();
+            for (size_t i = 0; i < s_custom_n; i++)
+                if (s_custom[i].header[3] == '/') g_status.obd.custom_valid &= ~(1u << i);
+            STATUS_UNLOCK();
+            sys_event(EV_WARN, "Custom PID receive filter unavailable on this adapter link");
+        }
+    } else {
+        if (c->header[0]) {
+            if (!s_default_header[0]) return;        /* header switching only on CAN */
+            set_header(c->header);
+        } else if (strcmp(s_cur_header, s_poll_header) != 0) {
+            set_header(s_poll_header);
+        }
+        rc = elm_transact(c->cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS);
+    }
     if (rc <= 0 || resp_is_error(resp)) return;
     uint8_t b[64];
     int n = bytes_after_prefix(resp, c->prefix, b, sizeof b, NULL, 0);
     if (n <= 0) return;
     float v;
     if (!custom_pid_eval(c->formula, b, n, &v)) return;
+    if (filtered && filter_link(epoch) != ELM_FILTER_ACTIVE) return;
     STATUS_LOCK();
     g_status.obd.custom[idx] = v;
     g_status.obd.custom_valid |= 1 << idx;
@@ -608,8 +677,8 @@ static bool elm_initialise(void)
 
     rc = elm_transact("ATZ", resp, sizeof resp, 4000);
     if (rc == -1) rc = elm_transact("ATZ", resp, sizeof resp, 6000);   /* slow clones need a second, longer reset */
-    if (rc < 0) {
-        sys_event(EV_ERROR, "OBD adapter not responding (ATZ)");
+    if (rc < 0 || s_filter_reset_needed) {
+        sys_event(EV_ERROR, "OBD adapter reset not confirmed");
         if (rc == -1) obd_ble_adapter_rejected("no ELM327 reply");
         return false;
     }
@@ -808,6 +877,13 @@ static void run_explore(void)
 
     s_cur_header[0] = 0;
     elm_transact("ATZ", resp, sizeof resp, 4000);
+    if (s_filter_reset_needed) {
+        show_prompt("Adapter reset not confirmed", 10000);
+        sched_end(job);
+        sched_set_expected(job, false);
+        s_exploring = false;
+        return;
+    }
     sched_kick();
     static const char *init[] = {"ATE0", "ATL0", "ATS0", "ATH0", "ATAT1", "ATST32"};
     for (size_t i = 0; i < sizeof init / sizeof init[0]; i++) { elm_transact(init[i], resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS); sched_kick(); }
@@ -982,8 +1058,10 @@ static void obd_task(void *arg)
                     any_ok |= ok;
                 }
                 else poll_custom(idx - ns);
+                if (s_filter_reset_needed || s_explore_req) break;
                 if (slow_i % total_slow == 0) slow_passes++;
             }
+            if (s_filter_reset_needed || s_explore_req) { sched_end(poll_job); break; }
             if (strcmp(s_cur_header, s_poll_header) != 0) set_header(s_poll_header);
             /* raw-only PIDs: one per cycle, only every Nth pass, so the fast loop stays quick */
             if (nr > 0 && slow_passes % RAW_EVERY_SLOW_PASSES == 0 && (slow_i % SLOW_PER_CYCLE) == 0) {

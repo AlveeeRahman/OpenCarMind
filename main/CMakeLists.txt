@@ -59,6 +59,7 @@ idf_component_register(
          "uploader.c"
          "usb_door.c"
          "elm327.c"
+         "elm_filter.c"
          "ecu_select.c"
          "sdlog.c" "fat_mirror.c" "session_next.c" "storage_rt.c"
          "wifi_sync.c"
