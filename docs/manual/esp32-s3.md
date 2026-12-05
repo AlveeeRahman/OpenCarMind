@@ -143,6 +143,13 @@ Plain text about the link and the drive.
 
 Twelve extra engine fields and up to eight custom PIDs. A custom PID is an extra value your car offers that you add yourself, in `custom_pids.csv` on the card.
 
+On an 11-bit CAN connection, a custom PID can use a transmit and receive
+address in its Header field, for example 7E0/7E8. The adapter filters that read
+to the configured receive address and restores its default filter afterwards.
+The reading stays unavailable if the adapter rejects the filter. If restoration
+cannot be confirmed, regular polling resumes after an acknowledged adapter
+reset. This option depends on adapter support for AT CRA.
+
 - **Timing:** ignition timing in °
 - **STFT, LTFT:** short and long fuel trims in %
 - **Load:** engine load in %

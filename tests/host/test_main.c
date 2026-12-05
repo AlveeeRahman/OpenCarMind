@@ -1,6 +1,7 @@
 /* Host unit tests for the pure-C modules: formula evaluator, custom PID loader, DTC decoding, fault engine.
  * Build and run:  make -C tests/host   (needs clang or gcc). */
 #include "ecu_select.h"
+#include "elm_filter.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -55,16 +56,131 @@ static void test_custom_csv(void)
           "0133,Baro,0,255,kPa,A,0\n"
           "# comment\n"
           "222813,Tyre FL,0,5,bar,(A*256+B)/1000,7E0\n"
+          "0105,Filtered,0,100,C,A-40,7E0/7E8\n"
+          "0105,Wildcard,0,100,C,A-40,7E0/7EX\n"
+          "0105,Broadcast,0,100,C,A-40,7df/7E8\n"
           "bad\n", f);
     fclose(f);
     custom_pid_t out[8];
     size_t n = custom_pids_load(path, out, 8);
-    CHECK(n == 2);
+    CHECK(n == 3);
+    CHECK(n == 3 && strcmp(out[2].header, "7E0/7E8") == 0);
     CHECK(strcmp(out[0].cmd, "0133") == 0 && strcmp(out[0].prefix, "4133") == 0 && out[0].header[0] == 0);
     CHECK(strcmp(out[1].cmd, "222813") == 0 && strcmp(out[1].prefix, "622813") == 0 && strcmp(out[1].header, "7E0") == 0);
     CHECK(strcmp(out[1].name, "Tyre FL") == 0 && strcmp(out[1].unit, "bar") == 0);
     unlink(path);
     unlink("/tmp/carmind_test_pids.example.csv");
+}
+
+typedef struct {
+    const char *command;
+    const char *reply;
+    elm_filter_link_t after;
+} filter_step_t;
+
+static const filter_step_t *filter_steps;
+static size_t filter_count, filter_index;
+static elm_filter_link_t filter_link;
+static const uint32_t filter_epoch = 42;
+
+static elm_filter_link_t fake_filter_link(uint32_t epoch)
+{
+    CHECK(epoch == filter_epoch);
+    return filter_link;
+}
+
+static int fake_filter_command(uint32_t epoch, const char *cmd, char *out,
+                               size_t cap, uint32_t timeout_ms)
+{
+    CHECK(epoch == filter_epoch && timeout_ms == 100);
+    CHECK(filter_index < filter_count);
+    if (filter_index >= filter_count) return -1;
+    const filter_step_t *step = &filter_steps[filter_index++];
+    CHECK(strcmp(cmd, step->command) == 0);
+    filter_link = step->after;
+    if (!step->reply) return -1;
+    return snprintf(out, cap, "%s", step->reply);
+}
+
+#define FILTER_RUN(steps, state, expected) \
+    run_filter_case(steps, sizeof(steps) / sizeof((steps)[0]), state, expected)
+
+static void run_filter_case(const filter_step_t *steps, size_t count,
+                            elm_filter_link_t initial, int expected)
+{
+    const elm_filter_io_t io = {fake_filter_command, fake_filter_link};
+    filter_steps = steps;
+    filter_count = count;
+    filter_index = 0;
+    filter_link = initial;
+    char out[32] = "stale";
+    int n = elm_filter_read(&io, filter_epoch, "7E0/7E8", "0105", out, sizeof out, 100);
+    CHECK(n == expected);
+    CHECK(filter_index == filter_count);
+    CHECK(strcmp(out, n > 0 ? "41053C" : "") == 0);
+}
+
+static void test_receive_filter(void)
+{
+    CHECK(elm_filter_reset_reply("\nELM327 v2.3"));
+    CHECK(elm_filter_reset_reply("STN1170 v5.0.0"));
+    CHECK(elm_filter_reset_reply("OBDLink"));
+    CHECK(!elm_filter_reset_reply("OK"));
+    CHECK(!elm_filter_reset_reply("?"));
+    CHECK(!elm_filter_reset_reply(""));
+    CHECK(elm_filter_address_valid("7E0/7E8"));
+    CHECK(elm_filter_address_valid("7e0/7e8"));
+    CHECK(!elm_filter_address_valid("7E0/7EX"));
+    CHECK(!elm_filter_address_valid("7df/7E8"));
+    CHECK(!elm_filter_address_valid("7E0/7DF"));
+    CHECK(!elm_filter_address_valid("800/7E8"));
+    CHECK(!elm_filter_address_valid("7E0/FFF"));
+    CHECK(!elm_filter_address_valid("7E0/7e0"));
+    CHECK(!elm_filter_address_valid("7E0/7E8/73A"));
+    CHECK(!elm_filter_address_valid("0/7E8"));
+    const filter_step_t ok[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8","OK",ELM_FILTER_ACTIVE}, {"0105","41053C",ELM_FILTER_ACTIVE},
+        {"ATCRA","OK",ELM_FILTER_ACTIVE}};
+    FILTER_RUN(ok, ELM_FILTER_ACTIVE, 6);
+    const filter_step_t unsupported[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8","?",ELM_FILTER_ACTIVE}, {"ATCRA","OK",ELM_FILTER_ACTIVE}};
+    FILTER_RUN(unsupported, ELM_FILTER_ACTIVE, ELM_FILTER_UNSUPPORTED);
+    run_filter_case(NULL, 0, ELM_FILTER_STOPPING, ELM_FILTER_FAILED);
+}
+
+static void test_receive_filter_failures(void)
+{
+    const filter_step_t lost[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8","OK",ELM_FILTER_ACTIVE}, {"0105","41053C",ELM_FILTER_LINK_CHANGED}};
+    FILTER_RUN(lost, ELM_FILTER_ACTIVE, ELM_FILTER_DISCONNECTED);
+    const filter_step_t interrupted[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8","OK",ELM_FILTER_STOPPING}, {"ATCRA","OK",ELM_FILTER_STOPPING}};
+    FILTER_RUN(interrupted, ELM_FILTER_ACTIVE, ELM_FILTER_FAILED);
+    const filter_step_t timeout[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8","OK",ELM_FILTER_ACTIVE}, {"0105",NULL,ELM_FILTER_ACTIVE},
+        {"ATCRA","OK",ELM_FILTER_ACTIVE}};
+    FILTER_RUN(timeout, ELM_FILTER_ACTIVE, ELM_FILTER_RESET_REQUIRED);
+    const filter_step_t rejected_restore[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8","OK",ELM_FILTER_ACTIVE}, {"0105","41053C",ELM_FILTER_ACTIVE},
+        {"ATCRA","?",ELM_FILTER_ACTIVE}};
+    FILTER_RUN(rejected_restore, ELM_FILTER_ACTIVE, ELM_FILTER_RESET_REQUIRED);
+    const filter_step_t restore_after_set_timeout[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8",NULL,ELM_FILTER_ACTIVE}, {"ATCRA","OK",ELM_FILTER_ACTIVE}};
+    FILTER_RUN(restore_after_set_timeout, ELM_FILTER_ACTIVE, ELM_FILTER_RESET_REQUIRED);
+    const filter_step_t lost_during_restore[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8","OK",ELM_FILTER_ACTIVE}, {"0105","41053C",ELM_FILTER_ACTIVE},
+        {"ATCRA","OK",ELM_FILTER_LINK_CHANGED}};
+    FILTER_RUN(lost_during_restore, ELM_FILTER_ACTIVE, ELM_FILTER_DISCONNECTED);
+    const filter_step_t rejects_both[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8","?",ELM_FILTER_ACTIVE}, {"ATCRA","?",ELM_FILTER_ACTIVE}};
+    FILTER_RUN(rejects_both, ELM_FILTER_ACTIVE, ELM_FILTER_RESET_REQUIRED);
+    const filter_step_t stop_during_read[] = {{"ATSH7E0","OK",ELM_FILTER_ACTIVE},
+        {"ATCRA7E8","OK",ELM_FILTER_ACTIVE}, {"0105","41053C",ELM_FILTER_STOPPING},
+        {"ATCRA","OK",ELM_FILTER_STOPPING}};
+    FILTER_RUN(stop_during_read, ELM_FILTER_ACTIVE, ELM_FILTER_FAILED);
+    const filter_step_t denied_header[] = {{"ATSH7E0","?",ELM_FILTER_ACTIVE}};
+    FILTER_RUN(denied_header, ELM_FILTER_ACTIVE, ELM_FILTER_FAILED);
+    run_filter_case(NULL, 0, ELM_FILTER_LINK_CHANGED, ELM_FILTER_DISCONNECTED);
 }
 
 static void test_dtc_decode(void)
@@ -529,6 +645,8 @@ int main(void)
     test_pattern();
     test_formula();
     test_custom_csv();
+    test_receive_filter();
+    test_receive_filter_failures();
     test_dtc_decode();
     test_fault_engine();
     test_ecu_select();

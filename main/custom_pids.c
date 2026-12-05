@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include "esp_log.h"
 #include "custom_pids.h"
+#include "elm_filter.h"
 #include "events.h"
 #include <stdbool.h>
 
@@ -114,6 +115,7 @@ static void write_example(const char *path)
           "#  ModePID  = mode + PID/DID in hex, e.g. 0133 (mode 01 PID 33) or 22F40C (mode 22 DID F40C)\n"
           "#  Formula  = A,B,C.. are reply data bytes; + - * / ( ) and {A:3} for bit 3 of A\n"
           "#  Header   = 0 for functional (broadcast) addressing, or an 11-bit CAN ECU id such as 7E0\n"
+          "#  Optional 11-bit CAN receive filter: set Header to TX/RX, e.g. 7E0/7E8.\n"
           "# Tire pressure (TPMS) is manufacturer specific: look up your make's mode-22 DIDs and add them here.\n"
           "ModePID,Description,Min,Max,Units,Formula,Header\n"
           "0133,Baro,0,255,kPa,A,0\n"
@@ -181,7 +183,7 @@ size_t custom_pids_load(const char *path, custom_pid_t *out, size_t max)
            and the remote config can otherwise send any request to any ECU, ECU resets and writes included. */
         if (!read_only_service(c->cmd)) { sys_event(EV_WARN, "Custom PID %s refused: not a read-only service", c->cmd); continue; }
         size_t H = strlen(c->header);
-        if (H && !((H == 3 || H == 6) && all_hex(c->header))) { sys_event(EV_WARN, "Custom PID header %s refused", c->header); continue; }
+        if (H && !((H == 3 || H == 6) && all_hex(c->header)) && !elm_filter_address_valid(c->header)) { sys_event(EV_WARN, "Custom PID header %s refused", c->header); continue; }
         char m[3] = {c->cmd[0], c->cmd[1], 0};
         int mode = (int)strtol(m, NULL, 16) + 0x40;
         snprintf(c->prefix, sizeof c->prefix, "%02X%s", mode, c->cmd + 2);

@@ -6,7 +6,7 @@
 #include "sdkconfig.h"
 
 /* Transport hooks implemented by obd_ble.c */
-int  obd_ble_write(const uint8_t *data, size_t len);
+int  obd_ble_write(const uint8_t *data, size_t len, uint32_t epoch);
 
 /* Called by the transport */
 void elm_init(void);

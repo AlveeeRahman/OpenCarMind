@@ -764,7 +764,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         return 0;
 
     case BLE_GAP_EVENT_NOTIFY_RX:
-        if (event->notify_rx.attr_handle == s_notify_handle) {
+        if (s_ready && event->notify_rx.conn_handle == s_conn && event->notify_rx.attr_handle == s_notify_handle) {
             uint8_t buf[256];
             uint16_t len = 0;
             if (ble_hs_mbuf_to_flat(event->notify_rx.om, buf, sizeof buf, &len) == 0 && len) elm_rx_bytes(buf, len);
@@ -789,24 +789,34 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 static int on_write_done(uint16_t conn_handle, const struct ble_gatt_error *error, struct ble_gatt_attr *attr, void *arg)
 {
     if (error->status != 0) ESP_LOGW(TAG, "write status=%d", error->status);
-    if (s_write_done) xSemaphoreGive(s_write_done);
+    if (s_write_done && s_ready && conn_handle == s_conn && elm_link_epoch() == (uint32_t)(uintptr_t)arg)
+        xSemaphoreGive(s_write_done);
     return 0;
 }
 
-int obd_ble_write(const uint8_t *data, size_t len)
+static bool write_link_current(uint16_t conn, uint32_t epoch)
 {
-    if (!s_ready || s_conn == BLE_HS_CONN_HANDLE_NONE) return -1;
-    uint16_t mtu = ble_att_mtu(s_conn);
+    return s_ready && conn != BLE_HS_CONN_HANDLE_NONE && conn == s_conn &&
+           elm_link_is_up() && elm_link_epoch() == epoch;
+}
+
+int obd_ble_write(const uint8_t *data, size_t len, uint32_t epoch)
+{
+    uint16_t conn = s_conn, handle = s_write_handle;
+    bool no_response = s_write_no_rsp;
+    if (!write_link_current(conn, epoch)) return -1;
+    uint16_t mtu = ble_att_mtu(conn);
     size_t chunk = mtu > 23 ? mtu - 3 : 20;   /* ATT payload is MTU minus the 3-byte header */
     for (size_t off = 0; off < len; off += chunk) {
         size_t n = len - off < chunk ? len - off : chunk;
         bool more = off + n < len;
+        if (!write_link_current(conn, epoch)) return -1;
         int rc;
-        if (s_write_no_rsp) {
-            rc = ble_gattc_write_no_rsp_flat(s_conn, s_write_handle, data + off, n);
+        if (no_response) {
+            rc = ble_gattc_write_no_rsp_flat(conn, handle, data + off, n);
         } else {
             if (s_write_done) xSemaphoreTake(s_write_done, 0);
-            rc = ble_gattc_write_flat(s_conn, s_write_handle, data + off, n, on_write_done, NULL);
+            rc = ble_gattc_write_flat(conn, handle, data + off, n, on_write_done, (void *)(uintptr_t)epoch);
             /* one ATT request at a time: wait for this piece before sending the next */
             if (rc == 0 && more && s_write_done && xSemaphoreTake(s_write_done, pdMS_TO_TICKS(1000)) != pdTRUE) rc = -1;
         }
@@ -815,7 +825,7 @@ int obd_ble_write(const uint8_t *data, size_t len)
             return rc;
         }
     }
-    return 0;
+    return write_link_current(conn, epoch) ? 0 : -1;
 }
 
 bool obd_ble_connected(void) { return s_ready; }
