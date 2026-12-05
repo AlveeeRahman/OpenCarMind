@@ -12,6 +12,7 @@ typedef struct {
     char name[16];
     char unit[8];
     char formula[64];   /* A, B, ... with + - * / ( ) and {A:3} bit extraction */
+    uint8_t reply_bytes; /* zero keeps legacy parsing */
     char header[8];     /* "" or "0" = functional; else e.g. "7E0" (11-bit CAN only) */
 } custom_pid_t;
 

@@ -14,6 +14,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "elm327.h"
+#include "elm_reply.h"
 #include "obd_ble.h"
 #include "econ.h"
 #include "obd_fresh.h"
@@ -195,7 +196,7 @@ int elm_transact(const char *cmd, char *resp, size_t resp_sz, uint32_t timeout_m
 
     size_t used = 0;
     int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
-    bool got_prompt = false;
+    bool got_prompt = false, overflow = false;
     while (!got_prompt) {
         int64_t left = deadline - esp_timer_get_time();
         if (left <= 0 || !s_link_up) break;
@@ -206,6 +207,7 @@ int elm_transact(const char *cmd, char *resp, size_t resp_sz, uint32_t timeout_m
             if (c == '>') { got_prompt = true; break; }
             if (c == '\0') continue;
             if (used + 1 < resp_sz) resp[used++] = c;
+            else overflow = true;
         }
     }
     resp[used] = 0;
@@ -216,6 +218,7 @@ int elm_transact(const char *cmd, char *resp, size_t resp_sz, uint32_t timeout_m
         ESP_LOGW(TAG, "timeout on '%s' (got '%s')", cmd, resp);
         return s_link_up ? -1 : -2;
     }
+    if (overflow) { ESP_LOGW(TAG, "truncated reply on %s", cmd); return -1; }
 #if BOARD_MOSAICO
     if (cmd[0] == '0' && cmd[1] == '1')                 /* mode 01 requests only: their round trip is the link head's input */
         IDS_HOOK(ids_hook_link_rtt((uint32_t)(esp_timer_get_time() - (deadline - (int64_t)timeout_ms * 1000))));
@@ -404,12 +407,20 @@ static void set_header(const char *hdr)
     if (!hdr[0] || strcmp(hdr, s_cur_header) == 0) return;
     char cmd[24], resp[64];
     snprintf(cmd, sizeof cmd, "ATSH%s", hdr);
-    if (elm_transact(cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS) > 0) snprintf(s_cur_header, sizeof s_cur_header, "%s", hdr);
+    if (elm_transact(cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS) > 0 && strcmp(resp, "OK") == 0)
+        snprintf(s_cur_header, sizeof s_cur_header, "%s", hdr);
+    else s_cur_header[0] = 0;
 }
 
 static void poll_custom(size_t idx)
 {
-    custom_pid_t *c = &s_custom[idx];
+    const custom_pid_t *c = &s_custom[idx];
+    const bool strict = c->reply_bytes != 0;
+    const uint32_t epoch = s_link_epoch;
+    if (strict) {
+        STATUS_LOCK(); g_status.obd.custom_valid &= ~(1u << idx); STATUS_UNLOCK();
+        if (strlen(s_default_header) != 3) return;
+    }
     if (c->header[0]) {
         if (!s_default_header[0]) return;        /* header switching only on CAN */
         set_header(c->header);
@@ -417,10 +428,12 @@ static void poll_custom(size_t idx)
         set_header(s_poll_header);
     }
     char resp[256];
+    if (strict && (strcmp(s_cur_header, c->header) != 0 || s_link_epoch != epoch)) return;
     int rc = elm_transact(c->cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS);
-    if (rc <= 0 || resp_is_error(resp)) return;
+    if (rc <= 0 || resp_is_error(resp) || (strict && (!s_link_up || s_link_epoch != epoch))) return;
     uint8_t b[64];
-    int n = bytes_after_prefix(resp, c->prefix, b, sizeof b, NULL, 0);
+    int n = strict ? elm_reply_data(resp, c->prefix, c->reply_bytes, b, sizeof b)
+                   : bytes_after_prefix(resp, c->prefix, b, sizeof b, NULL, 0);
     if (n <= 0) return;
     float v;
     if (!custom_pid_eval(c->formula, b, n, &v)) return;

@@ -1,9 +1,11 @@
 /* Host unit tests for the pure-C modules: formula evaluator, custom PID loader, DTC decoding, fault engine.
  * Build and run:  make -C tests/host   (needs clang or gcc). */
 #include "ecu_select.h"
+#include "elm_reply.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include "custom_pids.h"
 #include "fault_engine.h"
@@ -65,6 +67,64 @@ static void test_custom_csv(void)
     CHECK(strcmp(out[1].name, "Tyre FL") == 0 && strcmp(out[1].unit, "bar") == 0);
     unlink(path);
     unlink("/tmp/carmind_test_pids.example.csv");
+}
+
+static void test_strict_custom_reply(void)
+{
+    uint8_t bytes[64] = {0};
+    const char *multi = "009\r\n0: 62 F1 00 01 02 03\r\n1: 04 05 06";
+    CHECK(elm_reply_data("41 05 3c", "4105", 3, bytes, sizeof bytes) == 1 && bytes[0] == 60);
+    CHECK(elm_reply_data(multi, "62F100", 9, bytes, sizeof bytes) == 6 &&
+          memcmp(bytes, (uint8_t[]){1, 2, 3, 4, 5, 6}, 6) == 0);
+    uint8_t before[sizeof bytes];
+    memcpy(before, bytes, sizeof before);
+    const char *bad[] = {
+        "", "NO DATA", "7F2231", "0062F100010203040506", "62F101010203040506",
+        "62F100010203040506", /* Long replies need numbered segments. */
+        "009\n0:62F100010203", "009\n0:62F100010203\n2:040506",
+        "009\n0:62F100010203\n0:040506", "009\n0:62F100010203\n1:04050600",
+        "009\n0:62F100010203\n1:040506\n62F100010203040506",
+        "009\n0:62F100010203\n1:0G0506", "008\n0:62F100010203\n1:0405",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        CHECK(elm_reply_data(bad[i], "62F100", 9, bytes, sizeof bytes) < 0);
+        CHECK(memcmp(before, bytes, sizeof bytes) == 0);
+    }
+    CHECK(elm_reply_data("4105", "4105", 3, bytes, sizeof bytes) < 0);
+    CHECK(elm_reply_data("41053C00", "4105", 3, bytes, sizeof bytes) < 0);
+    CHECK(elm_reply_data("41053C\n41053C", "4105", 3, bytes, sizeof bytes) < 0);
+    CHECK(elm_reply_data("41053", "4105", 3, bytes, sizeof bytes) < 0);
+    CHECK(elm_reply_data(multi, "62F100", 9, bytes, 5) < 0);
+}
+
+static void test_strict_custom_csv(void)
+{
+    char path[] = "/tmp/carmind_strict_pids_XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    FILE *f = fdopen(fd, "w");
+    fputs("ModePID,Description,Min,Max,Units,Formula,Header,ReplyBytes\n"
+          "22F100,Strict,0,255,kPa,A,7E0,9\n"
+          "22F100,Short,0,255,kPa,A,7E0,3\n"
+          "22F100,Long,0,255,kPa,A,7E0,68\n"
+          "22F100,Fraction,0,255,kPa,A,7E0,9.5\n"
+          "22F100,Functional,0,255,kPa,A,7DF,9\n"
+          "22F100,Default,0,255,kPa,A,0,9\n"
+          "22F100,Invalid CAN,0,255,kPa,A,800,9\n"
+          "22F100,Extra,0,255,kPa,A,7E0,9,0\n"
+          "0105,Legacy,0,255,C,A-40,0,\n"
+          "0105,Legacy no header,0,255,C,A-40\n", f);
+    fclose(f);
+    custom_pid_t out[CUSTOM_PID_MAX];
+    size_t n = custom_pids_load(path, out, CUSTOM_PID_MAX);
+    CHECK(n == 3);
+    if (n == 3) {
+        CHECK(out[0].reply_bytes == 9 && strcmp(out[0].header, "7E0") == 0);
+        CHECK(out[1].reply_bytes == 0 && out[1].header[0] == 0);
+        CHECK(out[2].reply_bytes == 0 && out[2].header[0] == 0);
+    }
+    unlink(path);
 }
 
 static void test_dtc_decode(void)
@@ -529,6 +589,8 @@ int main(void)
     test_pattern();
     test_formula();
     test_custom_csv();
+    test_strict_custom_reply();
+    test_strict_custom_csv();
     test_dtc_decode();
     test_fault_engine();
     test_ecu_select();
