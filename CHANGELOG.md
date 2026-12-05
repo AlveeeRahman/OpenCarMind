@@ -8,20 +8,20 @@ Release candidate for both boards, on the `release/2.6` branch. Not tagged and n
 
 - **REV-SeOL: R.E.V keeps learning your car.** The Edge-SeOL learner runs on R.E.V's outputs and adapts the class, torque and fuel answers to the car in use, with no labels from a person. One saved state per car, named by a hash of the VIN, saved every 5 minutes, at the end of a drive and at power-off. **The Edge-SeOL learning model ships as a compiled library for now and will be published and open sourced soon.** Everything else stays MIT source. At start-up the board checks that the library and its header agree, and says so if they do not.
 - **One event per drive when the learner is not running**, with the model and the reason (no `z` output, wrong model for the board, safe mode, car not identified), so a drive without learning is visible in the event log and not only in the ML CSV.
-- **Cars without a VIN**: the learned state is keyed on a hash of the calibration ID and CVN (Mode 09 PIDs 04 and 06). Older engines without a CVN can opt in to a key from the calibration ID, the protocol and the supported PIDs (`"legacy_calid": true` in `config.json`, or `CONFIG_OCM_LEGACY_CALID`). A car that cannot be identified drives with the generic models and no per-car learning; before 2.6.0 every car without a VIN shared one state.
+- **Cars without a VIN**: the learned state is keyed on a hash of the calibration ID and CVN (Mode 09 PIDs 04 and 06). Older engines without a CVN can opt in to a key from the calibration ID, the protocol and the supported PIDs (`"legacy_calid": true` in `config.json`, or `CONFIG_OCM_LEGACY_CALID`). A car that cannot be identified drives with the generic models and no per-car learning, so two cars without a VIN never share a learned state.
 - **Learned state starts fresh.** R.E.V on the S3 is now 8ae0c14c5c34 (the fuel and estimate heads are unchanged from 6e6d698c44c5). The learned state is keyed on the model file, so states saved by 2.5.x are not loaded.
 - **US and UK gallons** (issue #56). The units come from the Wi-Fi access point's country code: US, PR, GU, VI, AS and MP give miles and US mpg (3.785 L), GB gives miles and "MPG (UK)" (4.546 L). With no country, the time zone `GMT0BST` gives UK units. `"units"` in `config.json` always wins. The screens and the event log name the gallon.
-- **Read-only by construction.** Every request to the car passes one gate: OBD services 01, 02, 03, 06, 07, 09, 0A, 21 and 22 and a fixed list of adapter commands. Anything else is refused before it reaches the adapter. Custom PIDs that would read the VIN or the ECU's serial and part numbers are refused.
+- **Read-only by construction.** Every request to the car passes one gate: OBD services 01, 02, 03, 06, 07, 09, 0A, 21 and 22 and a fixed list of adapter commands. Anything else is refused before it reaches the adapter. Custom PIDs that would read the VIN, the ECU's name or serial number, or its programming and workshop records (Mode 09 PIDs 02 and 0D; UDS identifiers F18B, F18C, F190, F198, F199, F19D) are refused.
 - **The VIN stays on the board.** Session files carry the model year (from VIN character 10) in place of the VIN, and the log line names only the maker code.
 - **A random board ID** replaces the chip's MAC address in session files and in the desktop link. The desktop app sees an updated board once.
 - **Faster polling on CAN cars**: up to six PIDs per request (SAE J1979), with each PID's length learnt at the start of the drive. A reply that does not split cleanly falls back to one PID per request; three such replies turn batching off for the rest of the drive.
-- **RAM governor**: when free internal RAM or its largest block runs low, the board postpones the protocol search and the Wi-Fi round instead of failing them.
+- **RAM governor**: when free internal RAM or its largest block runs low, the board postpones the protocol and computer search started from the screen, and skips that Wi-Fi clock round, instead of failing them.
 
 ### ESP32-S3 board
 
 - Screen updates on a fixed cadence: class every 5 s, estimates every 2 s.
 - The info page shows the model year instead of the VIN.
-- Internal RAM cost of all of the above on the S3: 1,240 bytes; the learner's state lives in PSRAM. Battery, brake and Health features are not built for the S3.
+- Internal RAM cost of all of the above on the S3: 1,256 bytes (DIRAM free 86,530 bytes, was 87,786 on `main`); the learner's state lives in PSRAM. Battery, brake and Health features are not built for the S3.
 
 ### ESP-Mosaico (ESP32-S31), OpenCarMind EdgeOS 2.6.0
 
