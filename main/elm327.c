@@ -407,26 +407,29 @@ static void set_header(const char *hdr)
     if (elm_transact(cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS) > 0) snprintf(s_cur_header, sizeof s_cur_header, "%s", hdr);
 }
 
-static void poll_custom(size_t idx)
+static void poll_custom(uint8_t members)
 {
-    custom_pid_t *c = &s_custom[idx];
-    if (c->header[0]) {
+    /* The poll plan only supplies nonzero masks. All members share the command and prefix. */
+    const custom_pid_t *request = &s_custom[__builtin_ctz((unsigned)members)];
+    if (request->header[0]) {
         if (!s_default_header[0]) return;        /* header switching only on CAN */
-        set_header(c->header);
+        set_header(request->header);
     } else if (strcmp(s_cur_header, s_poll_header) != 0) {
         set_header(s_poll_header);
     }
     char resp[256];
-    int rc = elm_transact(c->cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS);
+    int rc = elm_transact(request->cmd, resp, sizeof resp, CONFIG_OBD_ELM_TIMEOUT_MS);
     if (rc <= 0 || resp_is_error(resp)) return;
     uint8_t b[64];
-    int n = bytes_after_prefix(resp, c->prefix, b, sizeof b, NULL, 0);
+    int n = bytes_after_prefix(resp, request->prefix, b, sizeof b, NULL, 0);
     if (n <= 0) return;
-    float v;
-    if (!custom_pid_eval(c->formula, b, n, &v)) return;
+    float values[CUSTOM_PID_MAX];
+    uint8_t valid = custom_pid_eval_group(s_custom, members, b, n, values);
+    if (!valid) return;
     STATUS_LOCK();
-    g_status.obd.custom[idx] = v;
-    g_status.obd.custom_valid |= 1 << idx;
+    for (size_t i = 0; i < s_custom_n; i++)
+        if (valid & (1u << i)) g_status.obd.custom[i] = values[i];
+    g_status.obd.custom_valid |= valid;
     STATUS_UNLOCK();
 }
 
@@ -942,6 +945,8 @@ static void obd_task(void *arg)
         if (poll_job < 0) poll_job = sched_register("obd_poll", 1000, 30000, true);
         sched_set_expected(poll_job, true);
 
+        uint8_t custom_groups[CUSTOM_PID_MAX];
+        int custom_count = (int)custom_pid_groups(s_custom, s_custom_n, custom_groups);
         int slow_i = 0, raw_i = 0, slow_passes = 0;
         int64_t last_dtc = 0, last_rv = 0;
         int consecutive_fail = 0;
@@ -970,7 +975,7 @@ static void obd_task(void *arg)
             bool any_ok = false;
             for (int i = 0; i < nf && s_link_up && !s_halt; i++) any_ok |= poll_pid(fast[i]);
             /* a few slow PIDs per cycle, round robin; custom PIDs share the rotation */
-            int total_slow = ns + (int)s_custom_n;
+            int total_slow = ns + custom_count;
             for (int k = 0; k < SLOW_PER_CYCLE && total_slow > 0 && s_link_up && !s_halt; k++) {
                 int idx = (slow_i++) % total_slow;
                 if (idx < ns) {
@@ -981,7 +986,7 @@ static void obd_task(void *arg)
                     }
                     any_ok |= ok;
                 }
-                else poll_custom(idx - ns);
+                else poll_custom(custom_groups[idx - ns]);
                 if (slow_i % total_slow == 0) slow_passes++;
             }
             if (strcmp(s_cur_header, s_poll_header) != 0) set_header(s_poll_header);

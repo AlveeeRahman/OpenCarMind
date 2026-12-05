@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <ctype.h>
 #include "esp_log.h"
@@ -191,4 +192,33 @@ size_t custom_pids_load(const char *path, custom_pid_t *out, size_t max)
     }
     fclose(f);
     return n;
+}
+
+size_t custom_pid_groups(const custom_pid_t *pids, size_t count, uint8_t groups[CUSTOM_PID_MAX])
+{
+    if (count > CUSTOM_PID_MAX) return 0;
+    uint8_t planned = 0;
+    size_t n = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (planned & (1u << i)) continue;
+        uint8_t members = 1u << i;
+        for (size_t j = i + 1; j < count; j++) {
+            if (strcasecmp(pids[i].cmd, pids[j].cmd) == 0 &&
+                strcasecmp(pids[i].header, pids[j].header) == 0) members |= 1u << j;
+        }
+        groups[n++] = members;
+        planned |= members;
+    }
+    return n;
+}
+
+uint8_t custom_pid_eval_group(const custom_pid_t *pids, uint8_t members,
+                              const uint8_t *bytes, int n, float values[CUSTOM_PID_MAX])
+{
+    uint8_t valid = 0;
+    for (size_t i = 0; i < CUSTOM_PID_MAX; i++) {
+        if ((members & (1u << i)) && custom_pid_eval(pids[i].formula, bytes, n, &values[i]))
+            valid |= 1u << i;
+    }
+    return valid;
 }
