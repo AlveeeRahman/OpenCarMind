@@ -47,6 +47,35 @@ static void test_formula(void)
     CHECK(custom_pid_eval("AA", b, 4, &v) == false);                      /* index 26 out of range */
 }
 
+static void test_custom_groups(void)
+{
+    const custom_pid_t pids[] = {
+        {.cmd = "22F100", .header = "7e0", .formula = "A"},
+        {.cmd = "22F100", .header = "7E1", .formula = "A"},
+        {.cmd = "22f100", .header = "7E0", .formula = "B/2"},
+        {.cmd = "22F101", .header = "7E0", .formula = "A"},
+        {.cmd = "22F100", .header = "", .formula = "A"},
+        {.cmd = "22F100", .header = "", .formula = "A+B"},
+        {.cmd = "22F100", .header = "7E0", .formula = "C"},
+    };
+    uint8_t groups[CUSTOM_PID_MAX];
+    size_t count = custom_pid_groups(pids, sizeof pids / sizeof pids[0], groups);
+    CHECK(count == 4);
+    if (count != 4) return;
+    CHECK(groups[0] == ((1u << 0) | (1u << 2) | (1u << 6)));
+    CHECK(groups[1] == (1u << 1));
+    CHECK(groups[2] == (1u << 3));
+    CHECK(groups[3] == ((1u << 4) | (1u << 5)));
+
+    uint8_t data[] = {7, 42};
+    float values[CUSTOM_PID_MAX] = {0};
+    uint8_t valid = custom_pid_eval_group(pids, groups[0], data, 2, values);
+    CHECK(valid == ((1u << 0) | (1u << 2)));
+    CHECK(NEAR(values[0], 7) && NEAR(values[2], 21));
+    CHECK(values[1] == 0 && values[6] == 0);
+    CHECK(custom_pid_groups(pids, 0, groups) == 0);
+}
+
 static void test_custom_csv(void)
 {
     const char *path = "/tmp/carmind_test_pids.csv";
@@ -528,6 +557,7 @@ int main(void)
     test_obd_fresh();
     test_pattern();
     test_formula();
+    test_custom_groups();
     test_custom_csv();
     test_dtc_decode();
     test_fault_engine();

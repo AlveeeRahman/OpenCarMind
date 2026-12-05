@@ -157,6 +157,10 @@ Twelve extra engine fields and up to eight custom PIDs. A custom PID is an extra
 
 Below the fields are the recent events: Wi-Fi joined, clock set, and the "Safe to turn off" line.
 
+Custom PID rows with the same ModePID and Header share one poll. Each row
+still uses its own formula to display a separate reading. Rows with different
+headers are polled separately.
+
 ### 4 · Faults
 
 <p><img src="../images/faults.png" width="200" alt="Page 4, Faults, dark theme: P0301 cylinder 1 misfire marked critical and P0171 system too lean marked medium, each with a likely cause"></p>

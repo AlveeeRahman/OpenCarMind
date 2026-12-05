@@ -19,3 +19,11 @@ typedef struct {
 size_t custom_pids_load(const char *path, custom_pid_t *out, size_t max);
 /* Evaluate formula against the data bytes. Returns false on a syntax error or missing byte. */
 bool   custom_pid_eval(const char *formula, const uint8_t *bytes, int n, float *result);
+
+/* Plan one poll per identical read command and configured transmit header.
+ * Each mask contains the row indices that share the reply, in first-row order. */
+size_t custom_pid_groups(const custom_pid_t *pids, size_t count, uint8_t groups[CUSTOM_PID_MAX]);
+
+/* Evaluate each member independently and return the mask of successful formulas. */
+uint8_t custom_pid_eval_group(const custom_pid_t *pids, uint8_t members,
+                              const uint8_t *bytes, int n, float values[CUSTOM_PID_MAX]);
