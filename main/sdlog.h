@@ -54,6 +54,11 @@ void sdlog_write_row(const obd_values_t *v);
 /* Rewrite the session metadata JSON. Any argument may be NULL to keep the previous value. */
 void sdlog_meta_set_adapter(const char *name, const char *addr, const char *ati, const char *batch);
 void sdlog_meta_set_vehicle(int model_year, const char *protocol);   /* model year from the VIN (0 unknown); the VIN is never written */
+#if CONFIG_IDF_TARGET_ESP32S31
+/* ESP-Mosaico: the car's mode-01 support bitmap (256 bits, MSB first): CSV columns of PIDs it does not report are dropped
+   from this drive's header, which goes out with the first row. Call before the first row (elm327.c read_supported). */
+void sdlog_set_columns(const uint8_t supported[32]);
+#endif
 /* Which model ran this drive ("ev", "rev") and the fill-up calibration factor at its start. */
 void sdlog_meta_set_ml(const char *model_key, float fuel_cal);
 void sdlog_meta_set_supported(const char *pid_cmd, const char *bitmap_hex);

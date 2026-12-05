@@ -1,5 +1,6 @@
 # Board by target: esp32s3 = Waveshare ESP32-S3-LCD-1.47B (the car board), esp32s31 = Espressif ESP-Mosaico V1.2 (board.h).
 idf_build_get_property(ocm_target IDF_TARGET)
+set(ocm_board_incs "")
 if(ocm_target STREQUAL "esp32s31")
     set(ocm_board_srcs "mosaico_console.c" "mosaico_board.c" "mosaico_display.c" "mosaico_apps.c" "mosaico_files.c" "mosaico_drive.c" "mosaico_logos.c" "mosaico_icons.c")
     list(APPEND ocm_board_srcs "board_pins_safe.c")                # every unused GPIO in a safe state at boot (M1)
@@ -13,6 +14,8 @@ if(ocm_target STREQUAL "esp32s31")
     list(APPEND ocm_board_srcs "ids_svc.c" "ids_core.c")           # AI service: the network guard (CONFIG_OCM_IDS)
     list(APPEND ocm_board_srcs "health_view.c" "health_text.c")    # the Health app's data and its plain words (2.1.0)
     list(APPEND ocm_board_srcs "brake_life.c")                     # pad wear since the recorded pad change (Brakes app, 2.6)
+    list(APPEND ocm_board_srcs "car_id.c")                         # REV-SeOL key of a car without a VIN (2.6)
+    set(ocm_board_incs "rev_seol/include")                         # REV-SeOL runs on the ESP-Mosaico only (2.6)
     set(ocm_board_reqs esp_driver_i2c wear_levelling esp_pm esp_psram spi_flash esp_mm)
     list(APPEND ocm_board_reqs app_update)                        # esp_ota_ops.h for the prepared A/B rollback (OCM_APP_ROLLBACK);
                                                                    # a CONFIG test cannot pick REQUIRES (IDF reads them first)
@@ -78,16 +81,16 @@ idf_component_register(
          "rev_cal.c"
          "rev_state.c"
          "rev_task.c"
-         "obd_gate.c" "obd_multi.c" "mem_level.c" "car_id.c"
-    INCLUDE_DIRS "." "rev_seol/include"
+         "obd_gate.c" "obd_multi.c" "mem_level.c"
+    INCLUDE_DIRS "." ${ocm_board_incs}
     REQUIRES bt nvs_flash driver esp_driver_tsens esp_wifi esp_netif esp_event esp_http_client mbedtls esp_driver_usb_serial_jtag
              esp_lcd fatfs sdmmc vfs esp_timer esp_driver_gpio esp_app_format
              esp_driver_spi esp_driver_sdmmc esp_driver_ledc ${ocm_board_reqs}
 )
 
 target_compile_definitions(${COMPONENT_LIB} PRIVATE CARMIND_VERSION="${PROJECT_VER}")
-# REV-SeOL: the Edge-SeOL learner on R.E.V ships as a compiled library per chip for now (main/rev_seol/README.md);
-# its source will be published later. Only the header in main/rev_seol/include is source.
+# REV-SeOL (ESP-Mosaico only): the Edge-SeOL learner ships as a compiled library for now and will be published and open
+# sourced soon (main/rev_seol/README.md). Only the header in main/rev_seol/include is source. The S3 keeps 2.5's learners.
 if(CONFIG_CARMIND_REV_AOL)
     add_prebuilt_library(ocm_rev_seol "${CMAKE_CURRENT_LIST_DIR}/rev_seol/lib/${ocm_target}/librev_seol.a"
                          REQUIRES freertos log esp_timer heap)

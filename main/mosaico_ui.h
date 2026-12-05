@@ -158,8 +158,6 @@ lv_obj_t *ui_rect(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color, 
 /* pressed feedback beside the pressed colour: the drawn box shrinks 1 px a side while the finger is down (Astryx's
    0.98 press). A size transform, not a scale, so LVGL needs no extra layer and the tap costs no more to draw. */
 void ui_press_shrink(lv_obj_t *obj);
-/* USB door UI-METRICS: emit "D um ..." and "D si ..." lines (Smart UI metrics, Smart swipe learner), read-only */
-void ui_metrics_report(void (*emit)(const char *line));
 /* the smart-swipe ELM: accuracy (per mille), swipes learned, the OS gate state (ui_metrics.h UM_LEARNING/KEEP/OFF/WARMUP);
    false when the learner is not in this build. LVGL task. */
 bool ui_elm_info(uint16_t *acc_pm, uint32_t *updates, uint8_t *gate);

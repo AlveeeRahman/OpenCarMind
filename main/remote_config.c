@@ -11,7 +11,9 @@
 #include "harden.h"
 
 static void time_host_load(void);
+#if CONFIG_CARMIND_REV_AOL
 static void legacy_calid_load(void);
+#endif
 #include "units.h"
 
 static const char *TAG = "rconf";
@@ -60,7 +62,9 @@ void remote_config_init(void)
     if (s_cfg.timezone[0] && !harden_timezone_ok(s_cfg.timezone)) s_cfg.timezone[0] = 0;
     apply_timezone();
     time_host_load();
+#if CONFIG_CARMIND_REV_AOL
     legacy_calid_load();
+#endif
     ESP_LOGI(TAG, "rev %lu: poll %u ms, slow every %u, dtc %u s, backlight %u%%",
              (unsigned long)s_cfg.rev, s_cfg.poll_interval_ms, s_cfg.slow_group_every, s_cfg.dtc_interval_s, s_cfg.backlight_pct);
 }
@@ -87,6 +91,7 @@ static void time_host_load(void)
     if (s_time_host[0] && !harden_hostname_ok(s_time_host)) s_time_host[0] = 0;
 }
 
+#if CONFIG_CARMIND_REV_AOL
 #ifndef CONFIG_OCM_LEGACY_CALID
 #define CONFIG_OCM_LEGACY_CALID 0
 #endif
@@ -114,6 +119,7 @@ static bool legacy_calid_store(int8_t v)
     if (ok) s_legacy_calid = v;
     return ok;
 }
+#endif
 
 static bool time_host_store(const char *host)
 {
@@ -173,10 +179,12 @@ int remote_config_apply(cJSON *root)
         } else ESP_LOGW(TAG, "units not valid: use metric, us, uk or auto");
     }
 
+#if CONFIG_CARMIND_REV_AOL
     cJSON *lc = cJSON_GetObjectItem(root, "legacy_calid");
     if (cJSON_IsBool(lc)) {
         if (legacy_calid_store(cJSON_IsTrue(lc) ? 1 : 0)) applied++;
     } else if (lc) ESP_LOGW(TAG, "legacy_calid not valid: use true or false");
+#endif
 
     cJSON *wifi = cJSON_GetObjectItem(root, "wifi");
     if (cJSON_IsArray(wifi)) {

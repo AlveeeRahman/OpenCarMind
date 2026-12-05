@@ -25,8 +25,10 @@
 #else
 #include "ml_params_rev.h"
 #endif
+#define PRIOR_ID MLR_PRIOR_ID
 #define REV_ON   1
 #else
+#define PRIOR_ID 0u
 #define REV_ON   0
 #endif
 #if CONFIG_CARMIND_REV_PHYS
@@ -43,8 +45,12 @@
 #endif
 
 static const char *TAG = "rev";
+#if BOARD_MOSAICO
 #define STATE_PATH_REV SDLOG_DIR "/rev_state.bin"        /* R.E.V's fuel head + the car's physics, picker, calibration */
 #define STATE_PATH_EV  SDLOG_DIR "/rev_state_ev.bin"     /* the same for E.V (its z output) */
+#else
+#define STATE_PATH   SDLOG_DIR "/rev_state.bin"
+#endif
 #define TANK_PATH    SDLOG_DIR "/rev_tank.bin"
 #define TANK_MAGIC   0x4B4E4154u                      /* "TANK" */
 #define SAVE_EVERY_MS ((int64_t)CONFIG_CARMIND_REV_SAVE_MIN * 60000)
@@ -85,7 +91,7 @@ static volatile float s_tq_nm = NAN;                 /* published by the obd tas
 static volatile uint8_t s_tq_src;
 static volatile bool s_tq_idle;
 static float s_row_ms;
-
+#if BOARD_MOSAICO
 /* The model the fuel head and the state file belong to (both models learn). The fuel head lives in z space, so
    each model keeps its own; the physics constant, the picker's car figures and the fill-up calibration describe the car,
    so a switch carries the live ones over (the newest file is always the active model's). */
@@ -110,6 +116,7 @@ static void model_bind(int id)
     s_prior_id = has ? pid : 0u;
     s_state_path = id == ML_MODEL_EV ? STATE_PATH_EV : STATE_PATH_REV;
 }
+#endif
 
 static bool lock(void) { return s_lock && xSemaphoreTake(s_lock, pdMS_TO_TICKS(200)) == pdTRUE; }
 static void unlock(void) { xSemaphoreGive(s_lock); }
@@ -152,7 +159,11 @@ static void save(void)
 #else
     const rev_fuel_t *fuel = NULL;
 #endif
+#if BOARD_MOSAICO
     s_saved_ok = rev_state_save(s_state_path, fuel, &s_phys_snap, &s_pick, &s_cal_snap, s_prior_id);
+#else
+    s_saved_ok = rev_state_save(STATE_PATH, fuel, &s_phys_snap, &s_pick, &s_cal_snap, PRIOR_ID);
+#endif
     if (!rev_blob_save(TANK_PATH, TANK_MAGIC, &s_tank_snap, sizeof s_tank_snap)) ESP_LOGW(TAG, "tank state NOT saved");
     s_saves++;
     ESP_LOGI(TAG, "state %s in %lld ms", s_saved_ok ? "saved" : "NOT saved", (esp_timer_get_time() - t0) / 1000);
@@ -168,12 +179,16 @@ static void load_state(void)
     rev_fuel_t *fuel = NULL;
 #endif
     xSemaphoreTake(s_lock, portMAX_DELAY);
+#if BOARD_MOSAICO
     rev_load_t how = rev_state_load(s_state_path, fuel, &s_phys, &s_pick, &s_cal, s_prior_id);
     if (how == REV_LOAD_NONE) {                      /* this model's first start in this car: the car figures from the other's file */
         const char *other = s_model == ML_MODEL_EV ? STATE_PATH_REV : STATE_PATH_EV;
         if (rev_state_load(other, NULL, &s_phys, &s_pick, &s_cal, 0) != REV_LOAD_NONE)
             ESP_LOGI(TAG, "car physics and calibration taken from %s; this model's fuel head starts from its factory head", other);
     }
+#else
+    rev_load_t how = rev_state_load(STATE_PATH, fuel, &s_phys, &s_pick, &s_cal, PRIOR_ID);
+#endif
     bool tank = rev_blob_load(TANK_PATH, TANK_MAGIC, &s_tank, sizeof s_tank);
     if (tank && !rev_tank_valid(&s_tank)) { rev_tank_init(&s_tank); tank = false; }
     rev_tank_restart(&s_tank);
@@ -188,7 +203,7 @@ static void load_state(void)
     if (tank) ESP_LOGI(TAG, "tank learner state loaded");
     s_saved_ok = how != REV_LOAD_NONE;
 }
-
+#if BOARD_MOSAICO
 /* rev task: the selected model changed (parked). Save the old model's state, then load the new model's fuel head from its
    own file; the live car figures (physics, picker scores of the car, calibration) stay as they are. */
 static void switch_model(int to)
@@ -209,6 +224,7 @@ static void switch_model(int to)
     s_save_req = false;
     s_learning = s_switch_learn;
 }
+#endif
 
 static void rev_task(void *arg)
 {
@@ -219,6 +235,7 @@ static void rev_task(void *arg)
     int64_t last_pair = 0, last_save = esp_timer_get_time() / 1000;
     for (;;) {
         int64_t now = esp_timer_get_time() / 1000;
+#if BOARD_MOSAICO
         if (s_switch_to >= 0) {
             int to = s_switch_to;
             s_switch_to = -1;
@@ -229,6 +246,7 @@ static void rev_task(void *arg)
             last_save = now;
             continue;
         }
+#endif
         if (xQueueReceive(s_q, &m, pdMS_TO_TICKS(1000)) == pdTRUE) {
             sched_set_expected(s_job, true);
             last_pair = now;
@@ -295,8 +313,12 @@ void rev_init(void)
     rev_tank_init(&s_tank);
     rev_tq_init(&s_tq);
 #if CONFIG_CARMIND_REV_ENABLE
+#if BOARD_MOSAICO
     model_bind(ml_model_active());
     rev_fuel_init(&s_fuel, s_w0);
+#else
+    rev_fuel_init(&s_fuel, MLR_W0);
+#endif
 #endif
     cal_nvs_t nv;
     bool have_nv = cal_nvs_load(&nv);
@@ -347,6 +369,7 @@ void rev_init(void)
 
 void rev_model_changed(bool rev_active)
 {
+#if BOARD_MOSAICO
     rev_label_reset(&s_label);
     int id = ml_model_active();
     if (!s_ready) return;
@@ -357,6 +380,10 @@ void rev_model_changed(bool rev_active)
         return;
     }
     s_learning = rev_active;
+#else
+    s_learning = s_ready && rev_active;
+    rev_label_reset(&s_label);
+#endif
 }
 
 /* ---------------------------------------------------------------- obd task */
@@ -413,8 +440,10 @@ void rev_estimates(const obd_values_t *row, rev_est_t *out)
     bool committed = false;
 #if CONFIG_CARMIND_REV_AOL
     committed = ms.aol_on && ms.aol_fuel_updates >= 150;             /* learned = REV-SeOL's fuel head of this car */
-#elif CONFIG_CARMIND_REV_ENABLE
+#else
+#if CONFIG_CARMIND_REV_ENABLE
     committed = s_fuel.commits > 0;
+#endif
 #endif
     rev_src_t s = rev_pick_choose(&s_pick, phys_ready, committed);
     out->prefer = s == REV_SRC_PHYS ? FUEL_PHYS : s == REV_SRC_LEARNED ? FUEL_LEARNED : FUEL_MODEL;
@@ -484,10 +513,12 @@ void rev_row(const obd_values_t *row, int64_t now_ms, fuel_src_t src, float raw_
     ml_rev_in_t in = {0};
     if ((src == FUEL_PID || src == FUEL_MAF) && raw_lph >= 0) rev_label_push(&s_label, now_ms, raw_lph);
     in.label_ok = rev_label_mean(&s_label, now_ms, &in.label_lph);
+#if BOARD_MOSAICO
     /* REV-SeOL's torque witness: physics from PID 0x62, the fuel rate or MAF; not the learned-airflow path (k), which has no
        fuel measurement behind it */
     in.tq_ok = isfinite(s_tq_nm) && (s_tq_src == REV_TQ_PID || s_tq_src == REV_TQ_RATE || s_tq_src == REV_TQ_MAF);
     in.tq_nm = s_tq_nm;
+#endif
 #if CONFIG_CARMIND_REV_PHYS
     float maf_mean_est = 0;
     bool phys = false;

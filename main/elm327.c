@@ -29,7 +29,9 @@
 #include "ecu_select.h"
 #include "obd_multi.h"                /* multi-PID request splitting */
 #include "obd_gate.h"                 /* read-only request gate, VIN privacy, model year */
-#include "car_id.h"                   /* learned-state key of a car without a VIN */
+#if CONFIG_CARMIND_REV_AOL
+#include "car_id.h"                   /* learned-state key of a car without a VIN (REV-SeOL, ESP-Mosaico) */
+#endif
 #if BOARD_MOSAICO
 #include "ids_svc.h"                   /* the network guard's link head: the round-trip hook (a counter, no more) */
 #endif
@@ -77,7 +79,9 @@ OBD_COLD static void probe_resp_count(const char *protocol);
 OBD_COLD static void poll_dtcs(void);
 OBD_COLD static bool try_protocols(char *resp, size_t sz);
 OBD_COLD static void pick_engine_ecu(void);
+#if CONFIG_CARMIND_REV_AOL
 OBD_COLD static void identify_by_calibration(const char *protocol);
+#endif
 OBD_COLD static bool elm_initialise(void);
 OBD_COLD static void end_drive(sched_job_t poll_job);
 OBD_COLD static void run_explore(void);
@@ -135,7 +139,9 @@ static void pattern_step(const obd_values_t *v)
 
 static custom_pid_t s_custom[CUSTOM_PID_MAX];
 static size_t       s_custom_n;
+#if CONFIG_CARMIND_REV_AOL
 static char         s_car_key[CAR_ID_KEY_LEN];   /* REV-SeOL key of a car without a VIN (car_id.h), "" = none */
+#endif
 static char         s_default_header[12];   /* "7DF" or "18DB33F1" when protocol is CAN, else "" */
 static char         s_cur_header[12];
 static char         s_poll_header[12];      /* the main poll's header: the engine's physical address when several computers
@@ -341,6 +347,9 @@ static void read_supported(void)
     int cnt = 0;
     for (int p = 1; p < 256; p++) cnt += pid_supported(p);
     ESP_LOGI(TAG, "%d supported mode-01 PIDs", cnt);
+#if BOARD_MOSAICO
+    if (cnt > 0) sdlog_set_columns(s_supported);   /* this drive's CSV keeps only the columns the car can fill */
+#endif
 }
 
 /* ------------------------------------------------------------------ decoding into g_status */
@@ -680,11 +689,11 @@ static void pick_engine_ecu(void)
     sched_set_expected(job, false);
 }
 
-/* No VIN: key the learned state on the calibration (car_id.h), read from the engine after pick_engine_ecu so a single
-   ECU answers. The CALID and CVN stay in this function; only the hash is kept. */
+#if CONFIG_CARMIND_REV_AOL
+/* No VIN: key REV-SeOL's learned state on the calibration (car_id.h), read from the engine after pick_engine_ecu so a
+   single ECU answers. The CALID and CVN stay in this function; only the hash is kept. */
 static void identify_by_calibration(const char *protocol)
 {
-#if CONFIG_CARMIND_REV_AOL
     char resp[256];
     uint8_t calid[64], cvn[16];
     int nc = -1, nv = -1;
@@ -693,11 +702,8 @@ static void identify_by_calibration(const char *protocol)
     car_id_kind_t k = car_id_key(calid, nc, cvn, nv, protocol, s_supported, remote_config_legacy_calid(), s_car_key);
     sys_event(k == CAR_ID_NONE ? EV_WARN : EV_INFO, "%s", k == CAR_ID_STRICT ? "No VIN: car keyed on calibration ID and CVN"
               : k == CAR_ID_LEGACY ? "No VIN or CVN: car keyed on calibration ID" : "Car not identified: no per-car learning");
-#else
-    (void)protocol;
-    s_car_key[0] = 0;
-#endif
 }
+#endif
 
 static bool elm_initialise(void)
 {
@@ -823,8 +829,10 @@ static bool elm_initialise(void)
     pick_engine_ecu();                     /* before read_supported: the PID list must be the engine's */
     read_supported();
     probe_resp_count(protocol);
+#if CONFIG_CARMIND_REV_AOL
     if (!vin[0]) identify_by_calibration(protocol);
     else s_car_key[0] = 0;
+#endif
     fault_engine_reset();
 
     s_custom_n = custom_pids_load(SDLOG_DIR "/custom_pids.csv", s_custom, CUSTOM_PID_MAX);

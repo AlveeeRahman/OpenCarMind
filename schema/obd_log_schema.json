@@ -706,6 +706,7 @@
       "board": "string: a random 12-hex id made once per board and kept in its NVS (2.6.0; before 2.6.0 device_mac, the chip's MAC address)",
       "firmware": "string (OpenCarMind x.y.z)",
       "units": "metric, us or uk: how the board showed distance, speed and economy for this drive",
+      "csv_columns_omitted": "ESP-Mosaico (EdgeOS 2.6.0): array of the CSV PID column names left out of this drive's header because the car does not report those PIDs; absent on the ESP32-S3, whose CSV always has every column",
       "adapter": {
         "name": "string",
         "addr": "string",

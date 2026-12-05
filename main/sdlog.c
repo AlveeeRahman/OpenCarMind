@@ -67,13 +67,29 @@ static cJSON   *s_meta;
 static uint32_t s_meta_rev;
 
 #define OBD_NAME(id, csv, ...) csv ","
-static const char CSV_HEADER[] =
-    "seq,uptime_ms,epoch_ms," OBD_FIELDS(OBD_NAME)
-    "adapter_voltage_v,mil_on,dtc_count,dtcs,pending_dtcs,permanent_dtcs,"
-    "custom_1,custom_2,custom_3,custom_4,custom_5,custom_6,custom_7,custom_8,"
-    "fuel_lph_calc,fuel_src,trip_km,trip_fuel_l,window_seq,fuel_lph_raw,fuel_cal,trip_fuel_raw_l,"
-    "torque_nm,torque_src,tank_left_l,tank_range_km\n";
+#define CSV_TAIL \
+    "adapter_voltage_v,mil_on,dtc_count,dtcs,pending_dtcs,permanent_dtcs," \
+    "custom_1,custom_2,custom_3,custom_4,custom_5,custom_6,custom_7,custom_8," \
+    "fuel_lph_calc,fuel_src,trip_km,trip_fuel_l,window_seq,fuel_lph_raw,fuel_cal,trip_fuel_raw_l," \
+    "torque_nm,torque_src,tank_left_l,tank_range_km\n"
+static const char CSV_HEADER[] = "seq,uptime_ms,epoch_ms," OBD_FIELDS(OBD_NAME) CSV_TAIL;   /* every field */
 #undef OBD_NAME
+#if BOARD_MOSAICO
+/* ESP-Mosaico: the header is built per car once the mode-01 support bitmap is known (sdlog_set_columns, from elm327.c
+   read_supported), so a column whose PID this ECU does not report is never written. The header goes out with the first
+   row; until the bitmap comes, or when it never does (an adapter without a car), the full header. The dropped names go
+   to the session JSON as csv_columns_omitted, so a reader knows the schema of each drive. */
+#define OBD_CSVNAME(id, csv, unit, pid, ...) csv,
+#define OBD_PIDOF(id, csv, unit, pid, ...) pid,
+static const char *const FIELD_CSV[F_COUNT] = { OBD_FIELDS(OBD_CSVNAME) };
+static const uint8_t FIELD_PID[F_COUNT] = { OBD_FIELDS(OBD_PIDOF) };
+#undef OBD_CSVNAME
+#undef OBD_PIDOF
+EXT_RAM_BSS_ATTR static char s_header[sizeof CSV_HEADER + 8];
+static bool s_col_on[F_COUNT];
+static bool s_header_written;
+static bool csv_has_rows(const char *path);
+#endif
 static FILE    *s_raw;
 static char     s_raw_path[96];
 static uint64_t s_raw_bytes, s_raw_synced;
@@ -305,11 +321,19 @@ static esp_err_t open_session_locked(void)
        header (a flash string) reached the card straight from flash: the SDMMC driver treats a 4-byte-aligned
        non-PSRAM pointer as DMA-safe, DMA cannot read flash, and two whole sectors were written as zeros. */
     setvbuf(s_csv, s_csv_iobuf, _IOFBF, sizeof s_csv_iobuf);
+#if BOARD_MOSAICO
+    for (int i = 0; i < F_COUNT; i++) s_col_on[i] = true;
+    memcpy(s_header, CSV_HEADER, sizeof CSV_HEADER);
+    s_header_written = false;                      /* written with the first row, once this car's columns are known */
+    s_rows = 0;
+    s_bytes = s_synced = 0;
+#else
     fputs(CSV_HEADER, s_csv);
     fflush(s_csv);
     fsync(fileno(s_csv));
     s_rows = 0;
     s_bytes = s_synced = strlen(CSV_HEADER);
+#endif
     s_raw_bytes = s_raw_synced = s_pat_bytes = s_pat_synced = s_ml_bytes = s_ml_synced = 0;
     s_last_sync_ms = esp_timer_get_time() / 1000;
 
@@ -643,7 +667,12 @@ esp_err_t sdlog_init(void)
             char path[96];
             struct stat st;
             SDLOG_DRIVE_PATH(path, "/%.16s", e->d_name);
+#if BOARD_MOSAICO
+            /* longer than the full header: rows for sure; else count lines (the per-car header is shorter) */
+            if (stat(path, &st) != 0 || st.st_size > (off_t)strlen(CSV_HEADER) || csv_has_rows(path)) continue;
+#else
             if (stat(path, &st) != 0 || st.st_size > (off_t)strlen(CSV_HEADER)) continue;
+#endif
             SDLOG_DRIVE_PATH(path, "/s%06lu.raw", id);
             if (stat(path, &st) == 0) continue;
             remove(path);
@@ -718,6 +747,46 @@ int64_t sdlog_ms_since_write(void)
 }
 uint32_t sdlog_session_id(void) { return s_session; }
 
+#if BOARD_MOSAICO
+/* true when the CSV holds a row after its header: a second line within the first 8 KB */
+static bool csv_has_rows(const char *path)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    int nl = 0, c;
+    for (long n = 0; n < 8192 && (c = fgetc(f)) != EOF; n++) if (c == '\n' && ++nl >= 2) break;
+    fclose(f);
+    return nl >= 2;
+}
+
+void sdlog_set_columns(const uint8_t supported[32])
+{
+    if (!s_ok || !supported) return;
+    EXT_RAM_BSS_ATTR static char omitted[1400];
+    int on = 0, m = 0, n;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_header_written) {
+        xSemaphoreGive(s_lock);
+        ESP_LOGW(TAG, "CSV columns set after the first row: this drive keeps its header");
+        return;
+    }
+    n = snprintf(s_header, sizeof s_header, "seq,uptime_ms,epoch_ms,");
+    m = snprintf(omitted, sizeof omitted, "[");
+    for (int i = 0; i < F_COUNT; i++) {
+        const uint8_t pid = FIELD_PID[i];
+        const bool sup = (supported[pid / 8] >> (7 - pid % 8)) & 1;
+        s_col_on[i] = sup;
+        if (sup) { n += snprintf(s_header + n, sizeof s_header - n, "%s,", FIELD_CSV[i]); on++; }
+        else if (m < (int)sizeof omitted - 40) m += snprintf(omitted + m, sizeof omitted - m, "%s\"%s\"", m > 1 ? "," : "", FIELD_CSV[i]);
+    }
+    snprintf(s_header + n, sizeof s_header - n, "%s", CSV_TAIL);
+    snprintf(omitted + m, sizeof omitted - m, "]");
+    xSemaphoreGive(s_lock);
+    sdlog_meta_set_json("csv_columns_omitted", omitted);          /* takes the lock itself */
+    ESP_LOGI(TAG, "CSV: %d of %d PID columns supported by this car, %d omitted", on, F_COUNT, F_COUNT - on);
+}
+#endif
+
 static int fmt_num(char *dst, size_t n, float v)
 {
     if (v == (float)(long)v && v > -1e7f && v < 1e7f) return snprintf(dst, n, "%ld,", (long)v);
@@ -731,10 +800,19 @@ void sdlog_write_row(const obd_values_t *v)
     int n = 0;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (!s_open || !s_csv) { xSemaphoreGive(s_lock); return; }   /* the drive was closed meanwhile */
+#if BOARD_MOSAICO
+    if (!s_header_written) {                                       /* this car's header, or the full one */
+        if (fputs(s_header, s_csv) >= 0) s_bytes += strlen(s_header);
+        s_header_written = true;
+    }
+#endif
     s_rows++;
     n += snprintf(line + n, sizeof line - n, "%lu,%lld,%lld,", (unsigned long)s_rows,
                   (long long)(esp_timer_get_time() / 1000), (long long)now_epoch_ms());
     for (int i = 0; i < F_COUNT && n < (int)sizeof line - 32; i++) {
+#if BOARD_MOSAICO
+        if (!s_col_on[i]) continue;                                /* a PID this car does not report: no column */
+#endif
         if (OBD_HAS(v, i)) n += fmt_num(line + n, sizeof line - n, v->f[i]);
         else line[n++] = ',';
     }

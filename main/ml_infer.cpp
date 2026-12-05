@@ -47,13 +47,13 @@ extern "C" {                     /* C headers without their own C++ guards, befo
 static_assert(MLR_WINDOW == ML_WINDOW && MLR_BIN_S == ML_BIN_S && MLR_CHANNELS == ML_CHANNELS && MLR_IN_CHANNELS == ML_IN_CHANNELS &&
               MLR_DELTAS == ML_DELTAS && MLR_N_CLASSES == ML_N_CLASSES && MLR_N_ESTIMATES == ML_N_ESTIMATES, "E.V and R.E.V inputs differ");
 static_assert(MLR_Z_DIM + 1 == REV_NF, "R.E.V z size");
-#if defined(ML_Z_DIM)
-/* E.V with its z output: the same 64-value trunk feeds the same learners */
+#if BOARD_MOSAICO && defined(ML_Z_DIM)
+/* E.V with its z output (ESP-Mosaico): the same 64-value trunk feeds the same learners */
 static_assert(ML_Z_DIM == MLR_Z_DIM && ML_FUEL_INDEX == MLR_FUEL_INDEX, "E.V and R.E.V z differ");
 #define ML_EV_LEARNS 1
 #endif
 #endif
-#ifndef ML_EV_LEARNS
+#if BOARD_MOSAICO && !defined(ML_EV_LEARNS)
 #define ML_EV_LEARNS 0
 #endif
 
@@ -185,9 +185,6 @@ extern "C" void ml_aol_car(const char *vin)
     if (vin && vin[0]) snprintf(hex, sizeof hex, "%08lX", (unsigned long)h);
     ml_aol_car_key(hex);
 }
-#else
-extern "C" void ml_aol_car(const char *vin) { (void)vin; }
-extern "C" void ml_aol_car_key(const char *key) { (void)key; }
 #endif
 
 static dl::Model     *s_model;
@@ -293,7 +290,11 @@ static void build_and_send(uint32_t window_seq, int64_t start_ms, int64_t end_ms
     s_build.maf_seen = false;
     for (int t = 0; t < ML_WINDOW; t++) s_build.maf_seen |= m[t][MAF_CH] != 0;
     s_build.rev = s_rev_in;
+#if BOARD_MOSAICO
     s_rev_in.label_ok = s_rev_in.phys_ok = s_rev_in.tq_ok = false;   /* one label per window */
+#else
+    s_rev_in.label_ok = s_rev_in.phys_ok = false;                /* one label per window */
+#endif
 #if CONFIG_CARMIND_REV_AOL
     s_build.aol_judge = (int8_t)rsl_judge_window(end_ms, s_diesel);   /* the rule-based judge's symbol, -1 undecided */
 #endif
@@ -361,8 +362,7 @@ static dl::TensorBase *output(dl::Model *m, const char *name)
     return it == outs.end() ? nullptr : it->second;
 }
 
-/* Which outputs the loaded model has: man and est are required; z (R.E.V, and E.V only switches learning on.
-   Caller holds the model lock. */
+/* Which outputs the loaded model has: man and est are required; z (R.E.V) only switches learning on. Caller holds the model lock. */
 static bool check_outputs(dl::Model *m)
 {
     dl::TensorBase *man = output(m, "man"), *est = output(m, "est"), *z = output(m, "z");
@@ -415,8 +415,13 @@ static void ml_task(void *arg)
 {
     (void)arg;
     /* PSRAM, off the 6 KB stack: header, line and the R.E.V scratch */
-    EXT_RAM_BSS_ATTR static char header[1024];
+#if CONFIG_CARMIND_REV_AOL
+    EXT_RAM_BSS_ATTR static char header[1024];                   /* room for REV-SeOL's 19 columns */
     EXT_RAM_BSS_ATTR static char line[1024];
+#else
+    EXT_RAM_BSS_ATTR static char header[384];
+    EXT_RAM_BSS_ATTR static char line[384];
+#endif
     snprintf(header, sizeof header, "window_seq,start_ms,end_ms,model,manoeuvre,p_%s,p_%s,p_%s,p_%s,"
              "est_brake_pressure_bar,est_flywheel_torque_nm,est_fuel_rate_lph,latency_us,queue_ms,"
              "model_name,fuel_label_lph,est_fuel_prior_lph,est_fuel_rev_lph,phys_lph,phys_k,rev_commits,rev_resets,fuel_cal,pass2_us\n",
@@ -466,7 +471,11 @@ static void ml_task(void *arg)
         uint32_t us2 = 0;
 #if CONFIG_CARMIND_REV_ENABLE
         dl::TensorBase *z = s_z_ok ? output(s_model, "z") : nullptr;
+#if BOARD_MOSAICO
         rev = z && ml_rev_active();                    /* whichever model is loaded, if it has z: both learn */
+#else
+        rev = z && s_active == ML_MODEL_REV && ml_rev_active();
+#endif
 #if CONFIG_CARMIND_REV_AOL
         if ((!rev || !s_car_known) && !s_aol_off_said) {
             /* Say once per drive why the learner is not running, with the model that is: a drive that silently runs
@@ -514,7 +523,11 @@ static void ml_task(void *arg)
 #if CONFIG_CARMIND_REV_ENABLE
         float prior_std, learned_std;
         if (rev && rev_predict(s_phi, &prior_std, &learned_std)) {
+#if BOARD_MOSAICO
             const float mu = md->est_mean[MLR_FUEL_INDEX], sd = md->est_std[MLR_FUEL_INDEX];   /* the loaded model's scaling */
+#else
+            const float mu = MLR_EST_MEAN[MLR_FUEL_INDEX], sd = MLR_EST_STD[MLR_FUEL_INDEX];
+#endif
             prior_lph = clip_lph(prior_std * sd + mu);
             learned_lph = clip_lph(learned_std * sd + mu);
             learned_ok = true;
@@ -524,9 +537,9 @@ static void ml_task(void *arg)
             phys_k = rs.k;
         }
 #endif
+#if CONFIG_CARMIND_REV_AOL
         /* REV-SeOL: the learners on R.E.V's own outputs; its class, torque and learned fuel replace R.E.V's from here on.
            The frozen values go to the CSV's rev_* columns. Brake pressure and the pass-1 fuel stay R.E.V's. */
-#if CONFIG_CARMIND_REV_AOL
         float p0[ML_N_CLASSES], tq0 = e[1];
         int best0 = best;
         memcpy(p0, p, sizeof p0);
@@ -608,9 +621,8 @@ static void synth_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(1000));
     int64_t t0 = esp_timer_get_time() / 1000;
     obd_values_t v;
-    const int repeat = 1;
-    for (int i = 0; i < 500 * repeat; i++) {
-        float t = (i % 500) * 0.2f, spd, acc;
+    for (int i = 0; i < 500; i++) {
+        float t = i * 0.2f, spd, acc;
         if (t < 20)      { spd = 0;                  acc = 0; }
         else if (t < 40) { spd = (t - 20) * 3.0f;    acc = 1; }
         else if (t < 70) { spd = 60;                 acc = 0; }
@@ -636,7 +648,7 @@ static void synth_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(100));          /* real windows are 10 s apart; give the task time to drain */
         }
     }
-    ESP_LOGI(TAG, "synthetic drive fed: %d windows", 10 * repeat);
+    ESP_LOGI(TAG, "synthetic drive fed: 10 windows");
     vTaskDelete(NULL);
 }
 #endif
@@ -703,9 +715,13 @@ extern "C" int ml_selftest_state(void) { return s_selftest_state; }
 
 extern "C" bool ml_rev_active(void)
 {
+#if BOARD_MOSAICO
     return (s_active == ML_MODEL_REV || ML_EV_LEARNS) && s_model && s_z_ok && !OCM_REFUSED(OS_SVC_LEARNER, sched_safe_mode());
+#else
+    return s_active == ML_MODEL_REV && s_model && s_z_ok && !OCM_REFUSED(OS_SVC_LEARNER, sched_safe_mode());
+#endif
 }
-
+#if BOARD_MOSAICO
 extern "C" bool ml_learn_params(int id, const float **w0, uint32_t *prior_id, const float **est_mean, const float **est_std)
 {
 #if CONFIG_CARMIND_REV_ENABLE
@@ -727,6 +743,7 @@ static void learners_bind(void)
     if (ml_learn_params(s_active, &w0, &pid, &mu, &sd)) aol_glue_network(s_active == ML_MODEL_EV, pid, mu, sd);
 #endif
 }
+#endif
 
 static void announce(void)
 {
@@ -805,7 +822,9 @@ extern "C" bool ml_select_model(int id, char *why, size_t why_n)
     for (int k = 0; k < 3; k++) s_stats.last_est[k] = 0;
     xSemaphoreGive(s_stats_lock);
     announce();
+#if BOARD_MOSAICO
     learners_bind();
+#endif
     rev_model_changed(ml_rev_active());
     return true;
 }
@@ -845,7 +864,9 @@ extern "C" void ml_init(void)
              MODELS[s_active].quant, MODELS[s_active].target, (esp_timer_get_time() - t0) / 1000, ML_RAM_DELTA(heap0, heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              s_z_ok ? "yes" : "no");
     s_stats.selftest_us = selftest();
+#if BOARD_MOSAICO
     learners_bind();                                 /* before the first window: the learners sit on this model */
+#endif
 #if CONFIG_IDF_TARGET_ESP32S31
     if (!os_admit_model(s_active, s_stats.selftest_us, NULL, 0)) {
         sys_event(EV_ERROR, "Model refused: a deadline would fail");   /* the response-time analysis (os_core.h) */

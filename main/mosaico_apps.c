@@ -1108,8 +1108,7 @@ static void brakes_create(lv_obj_t *p)
 {
     d_header(p, "Brakes");
     d_right(p, "pad wear and braking", UI_MUTED);
-    /* the AI page's pairing: the reading card orange, the measured-pressure card red; the wear bar
-       takes the wear level's colour */
+    /* pad wear orange, brake pressure light blue (below) */
     uint32_t orange = UI_THEME.section[SEC_ORANGE];       /* UI_ORANGE is the app accent: red in this app */
     lv_obj_t *c = d_card(p, DX, DY, DW, 166, orange, true);
     lv_obj_t *lab = d_lab(c, "PAD WEAR", 0, 0, orange);
@@ -4690,7 +4689,7 @@ static void powertrain_update(const ui_snap_t *s)
 /* ======================= registry ======================= */
 static const ocm_app_t APPS[] = {          /* launcher order and tile colours as on the E_Apps artboard; Settings last */
     { "drive",      "Drive",      LV_SYMBOL_GPS,     drive_create,      drive_update,      drive_destroy,    500, SEC_SKY,    0x8CC8FF, 0x1F6FEB, 0, &ocm_icon_drive_52, NULL, NULL },
-    /* the AI app is back , right after Drive as reorg */
+    /* the AI app sits right after Drive */
     { "ai",         "AI",         LV_SYMBOL_EYE_OPEN, ai_create,        ai_update,         NULL,             500, SEC_ORANGE, 0xFE860F, 0xE8590C, 0, &ocm_icon_ai_52, NULL, NULL },
     { "learn",      "Learning",   LV_SYMBOL_REFRESH, learn_create,      learn_update,      NULL,             1000, SEC_GREEN, 0x56F487, 0x2B8A3E, 0, &ocm_icon_learn_52, NULL, NULL },
     { "summary",    "Summary",    LV_SYMBOL_IMAGE,   summary_create,    summary_update,    summary_destroy,  1000, SEC_SKY,   0xFF7AB6, 0xD6336C, 0, &ocm_icon_summary_52, NULL, NULL },

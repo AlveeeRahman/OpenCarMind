@@ -28,6 +28,8 @@ int                   remote_config_apply(cJSON *root);
 const char           *remote_config_time_host(void);
 /* ESP-Mosaico (Settings > Clock): validate, apply and persist a POSIX TZ string; false if harden_timezone_ok refuses it */
 bool                  remote_config_set_timezone(const char *tz);
-/* REV-SeOL legacy key for engines without VIN or CVN: config.json "legacy_calid" (NVS rconf/lcalid), else
+#if CONFIG_CARMIND_REV_AOL
+/* REV-SeOL (ESP-Mosaico) legacy key for engines without VIN or CVN: config.json "legacy_calid" (NVS rconf/lcalid), else
    CONFIG_OCM_LEGACY_CALID. Kept outside remote_config_t so older saved settings stay valid. */
 bool                  remote_config_legacy_calid(void);
+#endif

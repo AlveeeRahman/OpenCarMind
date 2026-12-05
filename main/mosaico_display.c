@@ -1466,8 +1466,8 @@ static void wall_task(void *arg)
 /* ---------- launcher (H): one tileview. Tile 0 = Home (smart card, dark clock tile, SYSTEM card, All apps, dots, End
    drive pill). Tiles 1..4 = the apps, four a page in a 2 x 2 grid of lifted cards ---------- */
 #define N_APP_PAGES 5                    /* at most: 4 apps a page; EdgeOS 2.1.0 has 17 apps (Health), so 5 pages */
-/* remodel: the Drive app is the main window (tile 0, where Home and the Function key land); the System page
-   (smart card, clock, SYSTEM card) is one swipe right of it; the app grid pages follow. Tiles 0 and 1 are live pages. */
+/* remodel: Home, the System page (smart card, clock, SYSTEM card), is tile 0, where Home and the Function key land; the
+   Drive app is the main window, live on tile 1, one swipe right; the app grid pages follow. Tiles 0 and 1 are live pages. */
 #define HOME_T  0                 /* the main screen: clock + the adaptive faults / drive-sessions card + SYSTEM */
 #define DRIVE_T 1                 /* window 2, one swipe right: the Drive app, live */
 #define APP_T0  2
@@ -2042,8 +2042,8 @@ static void health_dot_tick(void);
 
 static void build_apps_page(lv_obj_t *t, int page, const int *apps, int n)
 {
-    /* the default order (registry order, four a page): Drive AI Learning R.E.V | E.V Summary Live Fuel |
-       Brakes Trip Engine Faults | Board Health Files Wi-Fi | Settings */
+    /* the default order (registry order without Drive, the main window; four a page): AI Learning Summary Live |
+       Powertrain Brakes Faults Board | Health Files Wi-Fi Settings */
     static const char *const TITLE[N_APP_PAGES] = {"LEARNING AND LIVE", "CAR AND SAFETY", "BOARD AND SETTINGS", "MORE APPS", "MORE APPS"};
     lv_obj_t *col = page_col(t, 56, 10);
     lv_obj_t *r = flex_box(col, LV_FLEX_FLOW_ROW, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, 0);
@@ -2133,7 +2133,7 @@ static void build_launcher(void)
     }
     s_drive_app = -1;
     for (int i = 0; i < ui_app_count(); i++) if (!strcmp(ui_app(i)->id, "drive")) s_drive_app = i;
-    if (s_drive_app >= 0) {                              /* the main window: the Drive app's own page, live on tile 0 */
+    if (s_drive_app >= 0) {                              /* the main window: the Drive app's own page, live on tile 1 */
         s_back_off = true;
         ui_app(s_drive_app)->create(s_tiles[DRIVE_T]);
         s_back_off = false;
@@ -2577,10 +2577,8 @@ static void si_warm_tick(void)
     if (tile_snap(HOME_T)) s_si_warm++;
 }
 
-static void um_snap_end_cb(lv_event_t *e);
 static void si_attach(lv_obj_t *tv)
 {
-    lv_obj_add_event_cb(tv, um_snap_end_cb, LV_EVENT_SCROLL_END, NULL);   /* swipe phases (ui_metrics_report) */
     lv_obj_add_event_cb(tv, si_throw_cb, LV_EVENT_SCROLL_THROW_BEGIN, NULL);
     lv_obj_add_event_cb(tv, si_scroll_end_cb, LV_EVENT_SCROLL_END, NULL);
     if (s_si_on && (s_si_gest || s_si_lifted || s_si_wait >= 0)) si_abort(&s_si);
@@ -2639,45 +2637,9 @@ static struct {
     uint8_t cls, arm, page0, fresh;
     int8_t si_dest;
     uint16_t target;
-    uint32_t t_press, t_down, t_lift, t_snap_end;
+    uint32_t t_press, t_down, t_lift;
     lv_obj_t *obj;
 } s_ue;
-
-/* Touch ledger: every press ends as one of measured (a classed event, ui_metrics), worked but unmeasured
-   (a click on something the classes do not cover: Home card, Search, All apps, the power row), no click (an app,
-   Back or other clickable object pressed but never clicked: the finger slid off or LVGL took it as a gesture) or dead
-   (nothing tappable under the finger). Dead taps keep a 60 px grid per screen, so a target that is too small or
-   placed off its drawn shape shows up as a hot cell. Counts only, never kept across a reboot. */
-static uint32_t um_now(void);
-/* swipe phases: lift -> the snap animation's end ("snap"), then -> settled ("tail": the redraw after the slide) */
-static uint32_t s_sw_n, s_sw_snap_sum, s_sw_tail_sum, s_sw_snap_max, s_sw_tail_max;
-static void um_snap_end_cb(lv_event_t *e)
-{
-    (void)e;
-    if (s_ue.waiting && s_ue.cls == UM_SWIPE && !s_ue.t_snap_end && s_tv && !lv_anim_get(s_tv, NULL)) s_ue.t_snap_end = um_now();
-}
-#define TL_SCR_MAX 24
-static struct { uint32_t presses, measured, unmeasured_ok, no_click, dead; } s_tl;
-EXT_RAM_BSS_ATTR static uint16_t s_tl_dead[TL_SCR_MAX][64];
-static struct { bool on; lv_obj_t *obj; int16_t x, y; int8_t scr; } s_tlp;   /* the last unclassed tap, until resolved */
-static int16_t s_press_x, s_press_y, s_move_max;
-static uint32_t s_press_ms, s_dur_ms;
-static void tl_resolve(void)
-{
-    if (!s_tlp.on) return;
-    s_tlp.on = false;
-    lv_obj_t *o = s_tlp.obj;
-    bool nothing = !o || !lv_obj_get_parent(o) || o == s_tv || !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) ||
-                   lv_obj_check_type(o, &lv_tileview_tile_class);
-    if (!nothing) { s_tl.no_click++; return; }
-    s_tl.dead++;
-    int cx = s_tlp.x / 60, cy = s_tlp.y / 60;
-    if (cx < 0) cx = 0;
-    if (cx > 7) cx = 7;
-    if (cy < 0) cy = 0;
-    if (cy > 7) cy = 7;
-    if (s_tlp.scr >= 0 && s_tlp.scr < TL_SCR_MAX && s_tl_dead[s_tlp.scr][cy * 8 + cx] < UINT16_MAX) s_tl_dead[s_tlp.scr][cy * 8 + cx]++;
-}
 
 static uint32_t um_now(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -2735,14 +2697,6 @@ static void um_touch(lv_indev_t *indev, bool pressed)
             pf_act(upf_settle(&s_pf));                   /* a new touch: nothing stays built from the last one */
             pd_run();
 #endif
-            tl_resolve();                                /* the last unclassed tap got no click: settle it */
-            s_tl.presses++;
-            {
-                lv_point_t pt = { 0, 0 };
-                lv_indev_get_point(indev, &pt);
-                s_press_x = (int16_t)pt.x; s_press_y = (int16_t)pt.y;
-                s_move_max = 0; s_press_ms = now;
-            }
             memset(&s_ue, 0, sizeof s_ue);
             s_ue.down = true;
             s_ue.t_press = now;
@@ -2750,18 +2704,10 @@ static void um_touch(lv_indev_t *indev, bool pressed)
             s_ue.si_dest = -1;
         }
         s_ue.t_down = now;
-        {
-            lv_point_t pt = { 0, 0 };
-            lv_indev_get_point(indev, &pt);
-            int dx = pt.x - s_press_x, dy = pt.y - s_press_y;
-            int m = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
-            if (m > s_move_max) s_move_max = (int16_t)m;
-        }
         return;
     }
     if (!s_ue.down) return;
     s_ue.down = false;
-    s_dur_ms = now - s_press_ms;
     s_ue.t_lift = now < s_ue.t_down + UM_READ_MS ? now : s_ue.t_down + UM_READ_MS;   /* see ui_metrics.h, "lift" */
     lv_obj_t *so = lv_indev_get_scroll_obj(indev);
     if (so && so == s_tv) {
@@ -2781,11 +2727,7 @@ static void um_touch(lv_indev_t *indev, bool pressed)
         s_ue.target = um_obj_id(so);
         s_ue.arm = um_arm(&s_um, UM_LIST);
     }
-    if (s_ue.cls == UM_NONE) {                           /* not a measured class: the ledger decides at the click or the next press */
-        s_tlp.on = true; s_tlp.obj = s_ue.obj; s_tlp.x = s_press_x; s_tlp.y = s_press_y;
-        s_tlp.scr = (int8_t)(s_cur < 0 ? 0 : s_cur + 1);
-        return;
-    }
+    if (s_ue.cls == UM_NONE) return;
     um_wait_start();
 }
 
@@ -2794,13 +2736,7 @@ static void um_indev_cb(lv_event_t *e)
 {
     lv_obj_t *o = (lv_obj_t *)lv_event_get_param(e);
     if (!s_um_on || !o) return;
-    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
-        if (s_tlp.on && o == s_tlp.obj) {
-            s_tlp.on = false; s_tl.unmeasured_ok++;
-        }
-        if (o == s_ue.obj) s_ue.clicked = true;
-        return;
-    }
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) { if (o == s_ue.obj) s_ue.clicked = true; return; }
     if (!s_ue.down) return;
     lv_obj_t *scr = lv_obj_get_screen(o);
     s_ue.obj = o;
@@ -2857,21 +2793,11 @@ static void um_finish(uint32_t lat, uint8_t why)
     pf_act(upf_settle(&s_pf));                           /* built but no click: thrown away */
     pd_run();                                            /* the app left by a prefetched Back is torn down now */
 #endif
-    if ((c == UM_APP || c == UM_BACK) && !s_ue.clicked) {
-        s_um_cancelled++; s_tl.no_click++; um_dropped(&s_um, c);
-        return;
-    }
-    s_tl.measured++;
+    if ((c == UM_APP || c == UM_BACK) && !s_ue.clicked) { s_um_cancelled++; um_dropped(&s_um, c); return; }
     if (c == UM_SWIPE && s_tv) {
         int fin = (int)(lv_obj_get_scroll_x(s_tv) / UI_W);
         s_ue.target = (uint16_t)((s_ue.page0 << 8) | (fin & 0xFF));
         ready = s_ue.si_dest >= 0 && s_ue.si_dest == fin && ((s_ue.fresh >> fin) & 1u);
-    }
-    if (c == UM_SWIPE && s_ue.t_snap_end && !(why & UM_F_INTERRUPTED) && s_ue.t_snap_end >= s_ue.t_lift) {
-        uint32_t snap = s_ue.t_snap_end - s_ue.t_lift, tail = lat > snap ? lat - snap : 0;
-        s_sw_n++; s_sw_snap_sum += snap; s_sw_tail_sum += tail;
-        if (snap > s_sw_snap_max) s_sw_snap_max = snap;
-        if (tail > s_sw_tail_max) s_sw_tail_max = tail;
     }
     uint32_t cr = esp_cpu_get_cycle_count();
     um_record(&s_um, c, s_ue.arm, lat, ready, why);      /* the module's per-event work */
@@ -3352,7 +3278,7 @@ static void tick_cb(lv_timer_t *t)
             ui_app(s_cur)->update(&s_snap);
             s_last_app_ms = now;
         }
-        /* the main window: Drive on tile 0 updates at its own period while the launcher rests on it */
+        /* the main window: Drive on tile 1 updates at its own period while the launcher rests on it */
         static int64_t s_last_drive_ms;
         if (s_cur < 0 && s_drive_app >= 0 && s_tv && !s_sliding && lv_screen_active() == s_home &&
             lv_obj_get_scroll_x(s_tv) == DRIVE_T * UI_W && now - s_last_drive_ms >= ui_app(s_drive_app)->period_ms) {
@@ -3730,60 +3656,6 @@ void display_sleep(void) { s_req_off = true; }
 int  display_current_page(void) { return s_cur + 1; }
 void display_set_backlight(uint8_t pct) { if (pct == 0) s_req_off = true; else { s_req_bright = pct; s_req_wake = true; } }
 void display_fade_off(int ms) { s_req_off = true; vTaskDelay(pdMS_TO_TICKS(ms > 100 ? ms : 100)); }
-
-/* Read-only report of the Smart UI metrics for the USB door's UI-METRICS: per class the gate's line and,
-   per arm, n / p50 / p95 / ready from the lift-to-settled histograms, then Smart swipe's learner counters. Numbers are
-   read word by word while the LVGL task may update them; a report is a snapshot, not a transaction. */
-void ui_metrics_report(void (*emit)(const char *line))
-{
-    char l[160];
-#if CONFIG_OCM_UI_METRICS
-    for (int c = 0; c < UM_NCLASS; c++) {
-        char g[100];
-        um_line(&s_um, (uint8_t)c, g, sizeof g);
-        snprintf(l, sizeof l, "D um %s", g);
-        emit(l);
-        for (int a = 0; a < 2; a++) {
-            um_stats_t st;
-            um_stats(&s_um, (uint8_t)c, (uint8_t)a, &st);
-            snprintf(l, sizeof l, "D um cls=%s arm=A%d n=%u p50=%u p95=%u ready_pm=%u", um_class_name((uint8_t)c), a,
-                     st.n, st.p50, st.p95, st.ready_pm);
-            emit(l);
-        }
-        const um_cls_t *k = &s_um.k[c];
-        snprintf(l, sizeof l, "D um cls=%s total=%lu timeouts=%lu dropped=%lu interrupted=%lu", um_class_name((uint8_t)c),
-                 (unsigned long)k->total, (unsigned long)k->timeouts, (unsigned long)k->dropped, (unsigned long)k->interrupted);
-        emit(l);
-    }
-    snprintf(l, sizeof l, "D swipe_phase n=%lu snap_mean_ms=%lu snap_max_ms=%lu tail_mean_ms=%lu tail_max_ms=%lu",
-             (unsigned long)s_sw_n, (unsigned long)(s_sw_n ? s_sw_snap_sum / s_sw_n : 0), (unsigned long)s_sw_snap_max,
-             (unsigned long)(s_sw_n ? s_sw_tail_sum / s_sw_n : 0), (unsigned long)s_sw_tail_max);
-    emit(l);
-    tl_resolve();
-    snprintf(l, sizeof l, "D touch presses=%lu measured=%lu unmeasured_ok=%lu no_click=%lu dead=%lu read_errors=%lu",
-             (unsigned long)s_tl.presses, (unsigned long)s_tl.measured, (unsigned long)s_tl.unmeasured_ok,
-             (unsigned long)s_tl.no_click, (unsigned long)s_tl.dead, (unsigned long)mosaico_touch_errors());
-    emit(l);
-    for (int s = 0; s < TL_SCR_MAX; s++)
-        for (int cell = 0; cell < 64; cell++)
-            if (s_tl_dead[s][cell]) {
-                const char *name = s == 0 ? "home" : (s - 1 < ui_app_count() ? ui_app(s - 1)->id : "?");
-                snprintf(l, sizeof l, "D dead scr=%s x=%d-%d y=%d-%d n=%u", name, (cell % 8) * 60, (cell % 8) * 60 + 59,
-                         (cell / 8) * 60, (cell / 8) * 60 + 59, s_tl_dead[s][cell]);
-                emit(l);
-            }
-#else
-    emit("D um off (CONFIG_OCM_UI_METRICS n)");
-#endif
-#if CONFIG_OCM_SWIPE_INTENT
-    si_metrics_t m;
-    si_metrics_get(&s_si, &m);
-    snprintf(l, sizeof l, "D si acc_pm=%u updates=%lu resets=%u early_snaps=%lu warm_pictures=%lu worst_cyc_predict=%lu "
-             "worst_cyc_settle=%lu", m.acc_pm, (unsigned long)m.updates, m.resets, (unsigned long)s_si_early,
-             (unsigned long)s_si_warm, (unsigned long)s_si_cyc_move, (unsigned long)s_si_cyc_settle);
-    emit(l);
-#endif
-}
 
 /* the smart-swipe ELM for the AI page (LVGL task, as the learner itself): how often its 40 ms guess is right, how many
    swipes it learned from, and the OS gate's verdict on it. False when the learner is not built. */
