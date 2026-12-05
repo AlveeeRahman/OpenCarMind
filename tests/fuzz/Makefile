@@ -4,7 +4,7 @@ CC ?= clang
 RUNS ?= 20000
 M = ../../main
 CFLAGS = -std=c11 -g -O1 -fsanitize=fuzzer,address,undefined -I$(M) -I../host/stubs -D_GNU_SOURCE
-SRCS = fuzz_parsers.c $(M)/harden.c $(M)/custom_pids.c $(M)/adapter_match.c $(M)/fault_engine.c
+SRCS = fuzz_parsers.c $(M)/harden.c $(M)/custom_pids.c $(M)/elm_filter.c $(M)/adapter_match.c $(M)/fault_engine.c
 
 run: fuzz_parsers
 	mkdir -p corpus
